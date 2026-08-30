@@ -38,7 +38,9 @@ text \<open>
   The main results are:
   rho_correct (Theorem 1 for the corrected translation, with the definitions of the
   where operator inlined), T_correct (the same statement for the translation T,
-  which uses QTL's where operator exactly as in the appendix), restricted_gamma
+  which uses QTL's where operator exactly as in the appendix), their variants
+  rho_correct_card and T_correct_card that spell out the position map as
+  i + (SUM j <= i. |D_j|) as in the paper, restricted_gamma
   (the encoded traces are restricted traces), dec_gamma (the encoding is lossless:
   the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
   (the counterexample refuting Theorem 1 as stated).
@@ -698,6 +700,16 @@ next
   finally show ?case .
 qed simp_all
 
+text \<open>
+  Spelling out the position map, this is Theorem 1 as stated in the appendix.
+\<close>
+
+corollary \<rho>_correct_card:
+  "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow>
+    qsat (\<gamma> e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. card (\<Gamma> \<sigma> j))) (\<rho> e \<phi>)
+      \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using \<rho>_correct[of \<phi> v i] by (simp add: \<iota>_card[OF fin, symmetric])
+
 end
 
 subsection \<open>The translation using QTL definitions\<close>
@@ -861,6 +873,13 @@ proof -
     by (rule \<rho>_correct[OF \<phi>(1,2)])
   finally show ?thesis .
 qed
+
+corollary (in efree) T_correct_card:
+  assumes P: "inj P" "e \<notin> range P" "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
+    and \<phi>: "supported \<phi>" "e \<notin> preds \<phi>" "preds \<phi> \<inter> range P = {}" "wf_arity (map_of sig) \<phi>"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. card (\<Gamma> \<sigma> j))) (T e P sig \<phi>)
+      \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using T_correct[OF P \<phi>] by (simp add: \<iota>_card[OF fin, symmetric])
 
 
 subsection \<open>The appendix' translation of negation is unsound\<close>

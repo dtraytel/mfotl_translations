@@ -5,7 +5,9 @@
       "args": [
         "pide_mcp",
         "-d",
-        "."
+        ".",
+        "-l",
+        "MFODL_Monitor_Optimized"
       ]
     }
   }
