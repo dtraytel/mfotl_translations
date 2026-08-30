@@ -1,5 +1,970 @@
 theory MFOTL_To_QTL
-imports "MFODL_Monitor_Optimized.Formula"
+  imports "MFODL_Monitor_Optimized.Formula"
 begin
+
+section \<open>Correctness of the MFOTL to QTL translation\<close>
+
+text \<open>
+  This theory formalizes the translation from past-only, non-metric MFOTL to QTL
+  (the policy language of the DejaVu monitor) given in Appendix A of the
+  MonitoringFace paper, together with its correctness statement (Theorem 1).
+
+  MFOTL is not redefined here: we reuse the syntax (type Formula.formula) and the
+  semantics (Formula.sat) of the AFP entry MFODL_Monitor_Optimized, and single out
+  the past-only non-metric fragment with the predicate "supported" below.  QTL, its
+  traces, and the restricted traces that the trace encoding produces are defined
+  from scratch, following the appendix.
+
+  Two deviations from the appendix are worth pointing out.
+
+  \<^item> The appendix translates negation by rho(NOT phi) = NOT rho(phi).  With this
+    clause Theorem 1 is FALSE: every other clause of rho produces a formula guarded
+    by the separator atom e(), so that it can only hold at separator positions,
+    whereas NOT rho(phi) holds at every non-separator position.  Since rho evaluates
+    its arguments at non-separator positions as well (inside the S operators
+    introduced for the previous and the since operator), spurious satisfactions
+    arise.  The last subsection exhibits a counterexample: for the formula
+    Prev (NOT TT), which no trace ever satisfies, the translation holds at every
+    separator position whose database is non-empty.  We therefore verify the
+    corrected clause rho(NOT phi) = e() AND NOT rho(phi).  The translation as
+    printed in the appendix is called rho_p below, the corrected one rho.
+
+  \<^item> The appendix leaves the order of the events of one database in the encoded
+    trace unspecified.  We fix an arbitrary enumeration (db_list) of each database,
+    which must therefore be finite.  The position function iota is defined via the
+    lengths of these enumerations; lemma iota_card shows that these are the
+    cardinalities |D_j| used in the paper.
+
+  The main results are:
+  rho_correct (Theorem 1 for the corrected translation, with the definitions of the
+  where operator inlined), T_correct (the same statement for the translation T,
+  which uses QTL's where operator exactly as in the appendix), restricted_gamma
+  (the encoded traces are restricted traces), dec_gamma (the encoding is lossless:
+  the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
+  (the counterexample refuting Theorem 1 as stated).
+\<close>
+
+subsection \<open>QTL traces\<close>
+
+text \<open>
+  A QTL trace is a stream of timestamp-event pairs, where each event is a single
+  ground atom (in contrast to MFOTL, where each time-point carries a whole database).
+  As for MFOTL traces, timestamps are monotone and eventually exceed every bound.
+\<close>
+
+typedef 'a qtrace = "{s :: ('a \<times> nat) stream. ssorted (smap snd s) \<and> sincreasing (smap snd s)}"
+  by (intro exI[of _ "smap (\<lambda>i. (undefined, i)) nats"])
+    (auto simp: stream.map_comp stream.map_ident cong: stream.map_cong)
+
+setup_lifting type_definition_qtrace
+
+lift_definition \<Gamma>\<^sub>Q :: "'a qtrace \<Rightarrow> nat \<Rightarrow> 'a" is "\<lambda>s i. fst (s !! i)" .
+lift_definition \<tau>\<^sub>Q :: "'a qtrace \<Rightarrow> nat \<Rightarrow> nat" is "\<lambda>s i. snd (s !! i)" .
+
+lemma \<tau>\<^sub>Q_mono[simp]: "i \<le> j \<Longrightarrow> \<tau>\<^sub>Q \<sigma> i \<le> \<tau>\<^sub>Q \<sigma> j"
+  by transfer (auto simp: ssorted_iff_mono)
+
+lemma ex_le_\<tau>\<^sub>Q: "\<exists>j\<ge>i. x \<le> \<tau>\<^sub>Q \<sigma> j"
+  by (transfer fixing: i x) (auto dest!: sincreasing_grD[of _ i x] less_imp_le)
+
+subsection \<open>QTL syntax and semantics\<close>
+
+text \<open>
+  QTL's terms are MFOTL's terms; the fragment of MFOTL that is translated only uses
+  variables and constants, which is exactly QTL's term language.  QTL's where
+  operator is modelled by QLet, whose second argument is the arity of the defined
+  predicate (the length of the parameter list x in "p(x) := phi").  As the
+  definitions are non-recursive, interpreting them by an environment V of predicate
+  interpretations (as in MFODL's Let) agrees with the appendix' definition by
+  substitution.
+\<close>
+
+datatype qformula =
+    QTT
+  | QEq "Formula.trm" "Formula.trm"
+  | QPred Formula.name "Formula.trm list"
+  | QNeg "qformula"
+  | QAnd "qformula" "qformula"
+  | QExists "qformula"
+  | QPrev "qformula"
+  | QSince "qformula" "qformula"
+  | QLet Formula.name nat "qformula" "qformula"
+
+fun qsat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow> event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool" where
+  "qsat \<sigma> V v i QTT = True"
+| "qsat \<sigma> V v i (QEq t1 t2) = (Formula.eval_trm v t1 = Formula.eval_trm v t2)"
+| "qsat \<sigma> V v i (QPred p ts) = (case V p of
+       None \<Rightarrow> \<Gamma>\<^sub>Q \<sigma> i = (p, map (Formula.eval_trm v) ts)
+     | Some X \<Rightarrow> map (Formula.eval_trm v) ts \<in> X i)"
+| "qsat \<sigma> V v i (QNeg \<phi>) = (\<not> qsat \<sigma> V v i \<phi>)"
+| "qsat \<sigma> V v i (QAnd \<phi> \<psi>) = (qsat \<sigma> V v i \<phi> \<and> qsat \<sigma> V v i \<psi>)"
+| "qsat \<sigma> V v i (QExists \<phi>) = (\<exists>z. qsat \<sigma> V (z # v) i \<phi>)"
+| "qsat \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> qsat \<sigma> V v (i - 1) \<phi>)"
+| "qsat \<sigma> V v i (QSince \<phi> \<psi>) = (\<exists>j\<le>i. qsat \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. qsat \<sigma> V v k \<phi>))"
+| "qsat \<sigma> V v i (QLet p n \<phi> \<psi>) =
+    qsat \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> qsat \<sigma> V w i \<phi>})) v i \<psi>"
+
+definition QOr :: "qformula \<Rightarrow> qformula \<Rightarrow> qformula" where
+  "QOr \<phi> \<psi> = QNeg (QAnd (QNeg \<phi>) (QNeg \<psi>))"
+
+lemma qsat_QOr[simp]: "qsat \<sigma> V v i (QOr \<phi> \<psi>) = (qsat \<sigma> V v i \<phi> \<or> qsat \<sigma> V v i \<psi>)"
+  by (simp add: QOr_def)
+
+fun supported :: "Formula.formula \<Rightarrow> bool" where
+  "supported (Formula.Pred p ts) = (\<forall>t \<in> set ts. Formula.is_Var t \<or> Formula.is_Const t)"
+| "supported (Formula.Eq t1 t2) =
+    ((Formula.is_Var t1 \<or> Formula.is_Const t1) \<and> (Formula.is_Var t2 \<or> Formula.is_Const t2))"
+| "supported (Formula.Neg \<phi>) = supported \<phi>"
+| "supported (Formula.Or \<phi> \<psi>) = (supported \<phi> \<and> supported \<psi>)"
+| "supported (Formula.And \<phi> \<psi>) = (supported \<phi> \<and> supported \<psi>)"
+| "supported (Formula.Exists \<phi>) = supported \<phi>"
+| "supported (Formula.Prev I \<phi>) = (I = all \<and> supported \<phi>)"
+| "supported (Formula.Since \<phi> I \<psi>) = (supported \<phi> \<and> I = all \<and> supported \<psi>)"
+| "supported _ = False"
+
+fun preds :: "Formula.formula \<Rightarrow> Formula.name set" where
+  "preds (Formula.Pred p ts) = {p}"
+| "preds (Formula.Eq t1 t2) = {}"
+| "preds (Formula.Neg \<phi>) = preds \<phi>"
+| "preds (Formula.Or \<phi> \<psi>) = preds \<phi> \<union> preds \<psi>"
+| "preds (Formula.And \<phi> \<psi>) = preds \<phi> \<union> preds \<psi>"
+| "preds (Formula.Exists \<phi>) = preds \<phi>"
+| "preds (Formula.Prev I \<phi>) = preds \<phi>"
+| "preds (Formula.Since \<phi> I \<psi>) = preds \<phi> \<union> preds \<psi>"
+| "preds _ = {}"
+
+lemma mem_all[simp]: "mem n all"
+  by (transfer) simp
+
+lemma sat_Prev_alt: "Formula.sat \<sigma> V v i (Formula.Prev I \<phi>) = (0 < i \<and> mem (\<tau> \<sigma> i - \<tau> \<sigma> (i - 1)) I \<and> Formula.sat \<sigma> V v (i - 1) \<phi>)"
+  by (cases i) auto
+
+subsection \<open>Encoding traces\<close>
+
+text \<open>
+  The encoding gamma lists the events of each database individually and separates
+  consecutive databases by the fresh nullary event e, keeping the timestamp of the
+  database.  The position "iota sigma i" is the separator that terminates the block
+  of the i-th database, "blk sigma i" is the first position of that block, and
+  "bidx sigma k" is the index of the database whose block contains position k.
+\<close>
+
+definition db_list :: "Formula.event trace \<Rightarrow> nat \<Rightarrow> Formula.event list" where
+  "db_list \<sigma> i = (SOME xs. set xs = \<Gamma> \<sigma> i \<and> distinct xs)"
+
+definition \<iota> :: "Formula.event trace \<Rightarrow> nat \<Rightarrow> nat" where
+  "\<iota> \<sigma> i = i + (\<Sum>j\<le>i. length (db_list \<sigma> j))"
+
+definition blk :: "Formula.event trace \<Rightarrow> nat \<Rightarrow> nat" where
+  "blk \<sigma> i = \<iota> \<sigma> i - length (db_list \<sigma> i)"
+
+definition bidx :: "Formula.event trace \<Rightarrow> nat \<Rightarrow> nat" where
+  "bidx \<sigma> k = (LEAST i. k \<le> \<iota> \<sigma> i)"
+
+definition \<gamma>_at :: "Formula.name \<Rightarrow> Formula.event trace \<Rightarrow> nat \<Rightarrow> (Formula.event \<times> nat)" where
+  "\<gamma>_at e \<sigma> k = ((if k = \<iota> \<sigma> (bidx \<sigma> k) then (e, [])
+      else db_list \<sigma> (bidx \<sigma> k) ! (k - blk \<sigma> (bidx \<sigma> k))), \<tau> \<sigma> (bidx \<sigma> k))"
+
+definition \<gamma> :: "Formula.name \<Rightarrow> Formula.event trace \<Rightarrow> Formula.event qtrace" where
+  "\<gamma> e \<sigma> = Abs_qtrace (smap (\<gamma>_at e \<sigma>) nats)"
+
+lemma \<iota>_Suc: "\<iota> \<sigma> (Suc i) = Suc (\<iota> \<sigma> i + length (db_list \<sigma> (Suc i)))"
+  by (simp add: \<iota>_def)
+
+lemma \<iota>_0: "\<iota> \<sigma> 0 = length (db_list \<sigma> 0)"
+  by (simp add: \<iota>_def)
+
+lemma \<iota>_strict_mono: "i < j \<Longrightarrow> \<iota> \<sigma> i < \<iota> \<sigma> j"
+proof (induct j)
+  case (Suc j) then show ?case by (cases "i = j") (auto simp: \<iota>_Suc)
+qed simp
+
+lemma \<iota>_mono: "i \<le> j \<Longrightarrow> \<iota> \<sigma> i \<le> \<iota> \<sigma> j"
+  using \<iota>_strict_mono[of i j \<sigma>] by (cases "i = j") auto
+
+lemma \<iota>_inj: "\<iota> \<sigma> i = \<iota> \<sigma> j \<Longrightarrow> i = j"
+  by (metis \<iota>_strict_mono less_irrefl linorder_neqE_nat)
+
+lemma \<iota>_less_iff: "\<iota> \<sigma> i < \<iota> \<sigma> j \<longleftrightarrow> i < j"
+  by (metis \<iota>_strict_mono \<iota>_mono leD not_le_imp_less)
+
+lemma \<iota>_le_iff: "\<iota> \<sigma> i \<le> \<iota> \<sigma> j \<longleftrightarrow> i \<le> j"
+  by (metis \<iota>_less_iff leD not_le_imp_less)
+
+lemma \<iota>_ge: "i \<le> \<iota> \<sigma> i"
+  by (induct i) (auto simp: \<iota>_Suc)
+
+lemma blk_0: "blk \<sigma> 0 = 0"
+  by (simp add: blk_def \<iota>_0)
+
+lemma blk_Suc: "blk \<sigma> (Suc i) = Suc (\<iota> \<sigma> i)"
+  by (simp add: blk_def \<iota>_Suc)
+
+lemma blk_le: "blk \<sigma> i \<le> \<iota> \<sigma> i"
+  by (simp add: blk_def)
+
+lemma blk_length: "\<iota> \<sigma> i - blk \<sigma> i = length (db_list \<sigma> i)"
+  by (cases i) (auto simp: blk_def \<iota>_0 \<iota>_Suc)
+
+lemma bidx_le: "k \<le> \<iota> \<sigma> (bidx \<sigma> k)"
+  unfolding bidx_def by (rule LeastI[of "\<lambda>i. k \<le> \<iota> \<sigma> i" k]) (rule \<iota>_ge)
+
+lemma bidx_ge: "blk \<sigma> (bidx \<sigma> k) \<le> k"
+proof (cases "bidx \<sigma> k")
+  case 0 then show ?thesis by (simp add: blk_0)
+next
+  case (Suc j)
+  then have "\<not> (k \<le> \<iota> \<sigma> j)" using not_less_Least[of j "\<lambda>i. k \<le> \<iota> \<sigma> i"] unfolding bidx_def by auto
+  then show ?thesis using Suc by (simp add: blk_Suc)
+qed
+
+lemma bidx_eq: "blk \<sigma> i \<le> k \<Longrightarrow> k \<le> \<iota> \<sigma> i \<Longrightarrow> bidx \<sigma> k = i"
+proof -
+  assume a: "blk \<sigma> i \<le> k" "k \<le> \<iota> \<sigma> i"
+  have "bidx \<sigma> k \<le> i" unfolding bidx_def using a(2) by (rule Least_le)
+  moreover have "\<not> bidx \<sigma> k < i"
+  proof
+    assume "bidx \<sigma> k < i"
+    then obtain j where j: "i = Suc j" "bidx \<sigma> k \<le> j" by (cases i) auto
+    then have "\<iota> \<sigma> (bidx \<sigma> k) \<le> \<iota> \<sigma> j" by (simp add: \<iota>_mono)
+    also have "\<dots> < blk \<sigma> i" using j by (simp add: blk_Suc)
+    finally show False using a(1) bidx_le[of k \<sigma>] by simp
+  qed
+  ultimately show ?thesis by simp
+qed
+
+lemma bidx_\<iota>[simp]: "bidx \<sigma> (\<iota> \<sigma> i) = i"
+  by (rule bidx_eq) (auto simp: blk_le)
+
+lemma bidx_mono:
+  assumes "k \<le> k'"
+  shows "bidx \<sigma> k \<le> bidx \<sigma> k'"
+proof -
+  have "k \<le> \<iota> \<sigma> (bidx \<sigma> k')"
+    using assms bidx_le[of k' \<sigma>] by simp
+  from Least_le[of "\<lambda>i. k \<le> \<iota> \<sigma> i", OF this] show ?thesis
+    unfolding bidx_def .
+qed
+
+lemma db_list_set: "finite (\<Gamma> \<sigma> i) \<Longrightarrow> set (db_list \<sigma> i) = \<Gamma> \<sigma> i"
+  and db_list_distinct: "finite (\<Gamma> \<sigma> i) \<Longrightarrow> distinct (db_list \<sigma> i)"
+  using someI_ex[OF finite_distinct_list[of "\<Gamma> \<sigma> i"]] unfolding db_list_def by auto
+
+lemma length_db_list: "finite (\<Gamma> \<sigma> i) \<Longrightarrow> length (db_list \<sigma> i) = card (\<Gamma> \<sigma> i)"
+  by (metis db_list_set db_list_distinct distinct_card)
+
+lemma \<iota>_card: "(\<And>j. finite (\<Gamma> \<sigma> j)) \<Longrightarrow> \<iota> \<sigma> i = i + (\<Sum>j\<le>i. card (\<Gamma> \<sigma> j))"
+  by (simp add: \<iota>_def length_db_list)
+
+lemma fst_\<gamma>_at[simp]: "fst (\<gamma>_at e \<sigma> k) =
+  (if k = \<iota> \<sigma> (bidx \<sigma> k) then (e, []) else db_list \<sigma> (bidx \<sigma> k) ! (k - blk \<sigma> (bidx \<sigma> k)))"
+  by (simp add: \<gamma>_at_def)
+
+lemma snd_\<gamma>_at[simp]: "snd (\<gamma>_at e \<sigma> k) = \<tau> \<sigma> (bidx \<sigma> k)"
+  by (simp add: \<gamma>_at_def)
+
+lemma snth_smap_\<gamma>_at: "smap snd (smap (\<gamma>_at e \<sigma>) nats) !! k = \<tau> \<sigma> (bidx \<sigma> k)"
+  by simp
+
+lemma \<gamma>_wf: "smap (\<gamma>_at e \<sigma>) nats \<in> {s. ssorted (smap snd s) \<and> sincreasing (smap snd s)}"
+proof -
+  have "ssorted (smap snd (smap (\<gamma>_at e \<sigma>) nats))"
+    by (auto simp: ssorted_iff_mono snth_smap_\<gamma>_at intro!: \<tau>_mono bidx_mono)
+  moreover have "sincreasing (smap snd (smap (\<gamma>_at e \<sigma>) nats))"
+  proof (rule sincreasingI)
+    fix x :: nat
+    obtain j where "Suc x \<le> \<tau> \<sigma> j" using ex_le_\<tau> by blast
+    then have "x < smap snd (smap (\<gamma>_at e \<sigma>) nats) !! (\<iota> \<sigma> j)"
+      by (simp add: snth_smap_\<gamma>_at)
+    then show "\<exists>i. x < smap snd (smap (\<gamma>_at e \<sigma>) nats) !! i" ..
+  qed
+  ultimately show ?thesis by simp
+qed
+
+lemma \<Gamma>\<^sub>Q_\<gamma>: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = fst (\<gamma>_at e \<sigma> k)"
+  by (simp add: \<gamma>_def \<Gamma>\<^sub>Q.rep_eq Abs_qtrace_inverse[OF \<gamma>_wf])
+
+lemma \<tau>\<^sub>Q_\<gamma>: "\<tau>\<^sub>Q (\<gamma> e \<sigma>) k = \<tau> \<sigma> (bidx \<sigma> k)"
+  by (simp add: \<gamma>_def \<tau>\<^sub>Q.rep_eq Abs_qtrace_inverse[OF \<gamma>_wf] \<gamma>_at_def)
+
+lemma \<Gamma>\<^sub>Q_\<iota>[simp]: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> i) = (e, [])"
+  by (simp add: \<Gamma>\<^sub>Q_\<gamma> \<gamma>_at_def)
+
+lemma \<tau>\<^sub>Q_\<iota>[simp]: "\<tau>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> i) = \<tau> \<sigma> i"
+  by (simp add: \<tau>\<^sub>Q_\<gamma>)
+
+lemma \<Gamma>\<^sub>Q_block:
+  assumes "blk \<sigma> i \<le> k" "k < \<iota> \<sigma> i"
+  shows "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = db_list \<sigma> i ! (k - blk \<sigma> i)"
+  using assms by (simp add: \<Gamma>\<^sub>Q_\<gamma> \<gamma>_at_def bidx_eq)
+
+lemma \<Gamma>\<^sub>Q_block_mem:
+  assumes "finite (\<Gamma> \<sigma> i)" "blk \<sigma> i \<le> k" "k < \<iota> \<sigma> i"
+  shows "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<in> \<Gamma> \<sigma> i"
+proof -
+  have "k - blk \<sigma> i < length (db_list \<sigma> i)"
+    using assms(2,3) blk_length[of \<sigma> i] by simp
+  then show ?thesis
+    using assms by (simp add: \<Gamma>\<^sub>Q_block db_list_set[symmetric])
+qed
+
+lemma block_mem_\<Gamma>\<^sub>Q:
+  assumes "finite (\<Gamma> \<sigma> i)" "d \<in> \<Gamma> \<sigma> i"
+  shows "\<exists>k. blk \<sigma> i \<le> k \<and> k < \<iota> \<sigma> i \<and> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = d"
+proof -
+  from assms obtain m where m: "m < length (db_list \<sigma> i)" "db_list \<sigma> i ! m = d"
+    by (metis db_list_set in_set_conv_nth)
+  have lt: "blk \<sigma> i + m < \<iota> \<sigma> i"
+    using m(1) blk_length[of \<sigma> i] blk_le[of \<sigma> i] by simp
+  have "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (blk \<sigma> i + m) = d"
+    using \<Gamma>\<^sub>Q_block[of \<sigma> i "blk \<sigma> i + m"] lt m(2) by simp
+  with lt show ?thesis
+    by (intro exI[of _ "blk \<sigma> i + m"]) simp
+qed
+
+subsection \<open>Block structure of the encoded trace\<close>
+
+locale efree =
+  fixes e :: Formula.name and \<sigma> :: "Formula.event trace"
+  assumes fin: "\<And>i. finite (\<Gamma> \<sigma> i)"
+    and fresh: "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+begin
+
+lemma e_pos_iff: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, []) \<longleftrightarrow> (\<exists>i. k = \<iota> \<sigma> i)"
+proof (rule iffI)
+  assume *: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
+  have "k = \<iota> \<sigma> (bidx \<sigma> k)"
+  proof (rule ccontr)
+    assume "k \<noteq> \<iota> \<sigma> (bidx \<sigma> k)"
+    then have "k < \<iota> \<sigma> (bidx \<sigma> k)" using bidx_le[of k \<sigma>] by simp
+    then have "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<in> \<Gamma> \<sigma> (bidx \<sigma> k)"
+      using \<Gamma>\<^sub>Q_block_mem[OF fin bidx_ge] by simp
+    with * fresh show False by simp
+  qed
+  then show "\<exists>i. k = \<iota> \<sigma> i" ..
+qed auto
+
+lemma e_pos_lt_blk:
+  assumes "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m = (e, [])" "m < \<iota> \<sigma> i"
+  shows "m < blk \<sigma> i"
+proof -
+  from assms(1) obtain i' where i': "m = \<iota> \<sigma> i'" using e_pos_iff by blast
+  with assms(2) have "i' < i" by (simp add: \<iota>_less_iff)
+  then obtain a where a: "i = Suc a" "i' \<le> a" by (cases i) auto
+  then show ?thesis using i' \<iota>_mono[of i' a \<sigma>] by (simp add: blk_Suc)
+qed
+
+lemma blk_not_e:
+  assumes "blk \<sigma> i \<le> m" "m < \<iota> \<sigma> i"
+  shows "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])"
+  using assms e_pos_lt_blk by fastforce
+
+lemma prev_block:
+  assumes guarded: "\<And>j. Q j \<Longrightarrow> \<exists>i'. j = \<iota> \<sigma> i'"
+  shows "(0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. Q j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))))
+    \<longleftrightarrow> (0 < i \<and> Q (\<iota> \<sigma> (i - 1)))"
+proof (rule iffI)
+  assume "0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. Q j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))"
+  then obtain j where j: "0 < \<iota> \<sigma> i" "j \<le> \<iota> \<sigma> i - 1" "Q j"
+    "\<And>m. j < m \<Longrightarrow> m \<le> \<iota> \<sigma> i - 1 \<Longrightarrow> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" by auto
+  from guarded[OF j(3)] obtain i' where i': "j = \<iota> \<sigma> i'" by blast
+  from j(1,2) i' have "\<iota> \<sigma> i' < \<iota> \<sigma> i" by simp
+  then have "i' < i" by (simp add: \<iota>_less_iff)
+  then have pos: "0 < i" by simp
+  have "i' = i - 1"
+  proof (rule ccontr)
+    assume "i' \<noteq> i - 1"
+    with \<open>i' < i\<close> have "i' < i - 1" by simp
+    then have "\<iota> \<sigma> i' < \<iota> \<sigma> (i - 1)" by (simp add: \<iota>_strict_mono)
+    moreover have "\<iota> \<sigma> (i - 1) \<le> \<iota> \<sigma> i - 1"
+      using pos \<iota>_strict_mono[of "i - 1" i \<sigma>] by simp
+    ultimately show False using j(4)[of "\<iota> \<sigma> (i - 1)"] i' by simp
+  qed
+  with pos j(3) i' show "0 < i \<and> Q (\<iota> \<sigma> (i - 1))" by simp
+next
+  assume R: "0 < i \<and> Q (\<iota> \<sigma> (i - 1))"
+  then have lt: "\<iota> \<sigma> (i - 1) < \<iota> \<sigma> i" by (simp add: \<iota>_strict_mono)
+  have "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" if "\<iota> \<sigma> (i - 1) < m" "m \<le> \<iota> \<sigma> i - 1" for m
+  proof -
+    have "blk \<sigma> i \<le> m" using that(1) R by (cases i) (auto simp: blk_Suc)
+    moreover have "m < \<iota> \<sigma> i" using that(2) lt by simp
+    ultimately show ?thesis by (rule blk_not_e)
+  qed
+  with R lt show "0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. Q j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))"
+    by (intro conjI exI[of _ "\<iota> \<sigma> (i - 1)"]) auto
+qed
+
+lemma pred_block:
+  assumes "p \<noteq> e"
+  shows "(0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (p, w)
+            \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))))
+    \<longleftrightarrow> (p, w) \<in> \<Gamma> \<sigma> i"
+proof (rule iffI)
+  assume "0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (p, w)
+            \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))"
+  then obtain j where j: "0 < \<iota> \<sigma> i" "j \<le> \<iota> \<sigma> i - 1" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (p, w)"
+    "\<And>m. j < m \<Longrightarrow> m \<le> \<iota> \<sigma> i - 1 \<Longrightarrow> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" by auto
+  from j(1,2) have jlt: "j < \<iota> \<sigma> i" by simp
+  have "blk \<sigma> i \<le> j"
+  proof (cases i)
+    case 0 then show ?thesis by (simp add: blk_0)
+  next
+    case (Suc a)
+    have "\<not> j \<le> \<iota> \<sigma> a"
+    proof
+      assume le: "j \<le> \<iota> \<sigma> a"
+      have lt: "\<iota> \<sigma> a < \<iota> \<sigma> i" using Suc by (simp add: \<iota>_strict_mono)
+      show False
+      proof (cases "j = \<iota> \<sigma> a")
+        case True
+        with j(3) assms show False by simp
+      next
+        case False
+        with le have "j < \<iota> \<sigma> a" by simp
+        with lt show False using j(4)[of "\<iota> \<sigma> a"] by fastforce
+      qed
+    qed
+    then show ?thesis using Suc by (simp add: blk_Suc)
+  qed
+  with jlt j(3) show "(p, w) \<in> \<Gamma> \<sigma> i" using \<Gamma>\<^sub>Q_block_mem[OF fin] by metis
+next
+  assume "(p, w) \<in> \<Gamma> \<sigma> i"
+  from block_mem_\<Gamma>\<^sub>Q[OF fin this] obtain k
+    where k: "blk \<sigma> i \<le> k" "k < \<iota> \<sigma> i" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (p, w)" by blast
+  have "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" if "k < m" "m \<le> \<iota> \<sigma> i - 1" for m
+    using that k(1,2) by (intro blk_not_e[of i m]) auto
+  with k show "0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (p, w)
+            \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))"
+    by (intro conjI exI[of _ k]) auto
+qed
+
+lemma since_block:
+  assumes guarded: "\<And>j. Q2 j \<Longrightarrow> \<exists>i'. j = \<iota> \<sigma> i'"
+  shows "(\<exists>j \<le> \<iota> \<sigma> i. Q2 j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i}. Q1 m \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))
+    \<longleftrightarrow> (\<exists>i' \<le> i. Q2 (\<iota> \<sigma> i') \<and> (\<forall>m' \<in> {i' <.. i}. Q1 (\<iota> \<sigma> m')))"
+proof (rule iffI)
+  assume "\<exists>j \<le> \<iota> \<sigma> i. Q2 j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i}. Q1 m \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))"
+  then obtain j where j: "j \<le> \<iota> \<sigma> i" "Q2 j"
+    "\<And>m. j < m \<Longrightarrow> m \<le> \<iota> \<sigma> i \<Longrightarrow> Q1 m \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" by auto
+  from guarded[OF j(2)] obtain i' where i': "j = \<iota> \<sigma> i'" by blast
+  with j(1) have "i' \<le> i" by (simp add: \<iota>_le_iff)
+  moreover have "Q1 (\<iota> \<sigma> m')" if "i' < m'" "m' \<le> i" for m'
+    using j(3)[of "\<iota> \<sigma> m'"] that i' by (simp add: \<iota>_less_iff \<iota>_le_iff)
+  ultimately show "\<exists>i' \<le> i. Q2 (\<iota> \<sigma> i') \<and> (\<forall>m' \<in> {i' <.. i}. Q1 (\<iota> \<sigma> m'))"
+    using j(2) i' by (intro exI[of _ i']) auto
+next
+  assume "\<exists>i' \<le> i. Q2 (\<iota> \<sigma> i') \<and> (\<forall>m' \<in> {i' <.. i}. Q1 (\<iota> \<sigma> m'))"
+  then obtain i' where i': "i' \<le> i" "Q2 (\<iota> \<sigma> i')"
+    "\<And>m'. i' < m' \<Longrightarrow> m' \<le> i \<Longrightarrow> Q1 (\<iota> \<sigma> m')" by auto
+  have "Q1 m \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])" if "\<iota> \<sigma> i' < m" "m \<le> \<iota> \<sigma> i" for m
+  proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m = (e, [])")
+    case True
+    then obtain m' where "m = \<iota> \<sigma> m'" using e_pos_iff by blast
+    with that i'(3)[of m'] show ?thesis by (simp add: \<iota>_less_iff \<iota>_le_iff)
+  qed simp
+  with i' show "\<exists>j \<le> \<iota> \<sigma> i. Q2 j \<and> (\<forall>m \<in> {j <.. \<iota> \<sigma> i}. Q1 m \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))"
+    by (intro exI[of _ "\<iota> \<sigma> i'"]) (auto simp: \<iota>_le_iff)
+qed
+
+end
+
+subsection \<open>Restricted traces\<close>
+
+text \<open>
+  Not every QTL trace encodes a sequence of databases.  The restricted traces are
+  those that are separated by the fresh nullary event e: separators occur infinitely
+  often, timestamps are constant within a block delimited by separators, and no
+  event is repeated inside a block.  The encoding gamma produces such traces.
+\<close>
+
+definition restricted :: "Formula.name \<Rightarrow> Formula.event qtrace \<Rightarrow> bool" where
+  "restricted e \<pi> \<longleftrightarrow>
+     (\<forall>k. \<exists>k'\<ge>k. \<Gamma>\<^sub>Q \<pi> k' = (e, []))
+   \<and> (\<forall>k. \<Gamma>\<^sub>Q \<pi> k \<noteq> (e, []) \<longrightarrow> \<tau>\<^sub>Q \<pi> k = \<tau>\<^sub>Q \<pi> (Suc k))
+   \<and> (\<forall>k k'. k < k' \<longrightarrow> (\<forall>m \<in> {k ..< k'}. \<Gamma>\<^sub>Q \<pi> m \<noteq> (e, [])) \<longrightarrow> \<Gamma>\<^sub>Q \<pi> k \<noteq> \<Gamma>\<^sub>Q \<pi> k')"
+
+context efree begin
+
+lemma not_e_less:
+  assumes "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<noteq> (e, [])"
+  shows "k < \<iota> \<sigma> (bidx \<sigma> k)"
+proof -
+  have "k \<noteq> \<iota> \<sigma> (bidx \<sigma> k)" using assms e_pos_iff by blast
+  then show ?thesis using bidx_le[of k \<sigma>] by simp
+qed
+
+lemma bidx_Suc_eq:
+  assumes "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<noteq> (e, [])"
+  shows "bidx \<sigma> (Suc k) = bidx \<sigma> k"
+  using not_e_less[OF assms] bidx_ge[of \<sigma> k] by (intro bidx_eq) auto
+
+lemma same_block_bidx:
+  assumes "k < k'" "\<And>m. k \<le> m \<Longrightarrow> m < k' \<Longrightarrow> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])"
+  shows "bidx \<sigma> k = bidx \<sigma> k'"
+proof (rule ccontr)
+  assume "bidx \<sigma> k \<noteq> bidx \<sigma> k'"
+  with bidx_mono[OF less_imp_le[OF assms(1)], of \<sigma>] have less: "bidx \<sigma> k < bidx \<sigma> k'" by simp
+  then obtain a where a: "bidx \<sigma> k' = Suc a" "bidx \<sigma> k \<le> a" by (cases "bidx \<sigma> k'") auto
+  have "k \<le> \<iota> \<sigma> (bidx \<sigma> k)" by (rule bidx_le)
+  moreover have "\<iota> \<sigma> (bidx \<sigma> k) \<le> \<iota> \<sigma> a" using a(2) by (rule \<iota>_mono)
+  moreover have "\<iota> \<sigma> a < k'" using a(1) bidx_ge[of \<sigma> k'] by (simp add: blk_Suc)
+  ultimately show False using assms(2)[of "\<iota> \<sigma> (bidx \<sigma> k)"] by simp
+qed
+
+lemma restricted_\<gamma>: "restricted e (\<gamma> e \<sigma>)"
+  unfolding restricted_def
+proof (intro conjI allI impI ballI)
+  fix k show "\<exists>k'\<ge>k. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k' = (e, [])"
+    by (intro exI[of _ "\<iota> \<sigma> k"]) (simp add: \<iota>_ge)
+next
+  fix k assume "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<noteq> (e, [])"
+  then show "\<tau>\<^sub>Q (\<gamma> e \<sigma>) k = \<tau>\<^sub>Q (\<gamma> e \<sigma>) (Suc k)"
+    by (simp add: \<tau>\<^sub>Q_\<gamma> bidx_Suc_eq)
+next
+  fix k k' assume kk': "k < k'" and noe: "\<forall>m \<in> {k ..< k'}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])"
+  show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<noteq> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k'"
+  proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k' = (e, [])")
+    case True
+    then show ?thesis using noe kk' by auto
+  next
+    case False
+    let ?i = "bidx \<sigma> k"
+    have i: "bidx \<sigma> k' = ?i" using kk' noe by (intro same_block_bidx[symmetric]) auto
+    have knoe: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<noteq> (e, [])" using noe kk' by auto
+    have k: "blk \<sigma> ?i \<le> k" "k < \<iota> \<sigma> ?i"
+      using bidx_ge[of \<sigma> k] not_e_less[OF knoe] by auto
+    have k': "blk \<sigma> ?i \<le> k'" "k' < \<iota> \<sigma> ?i"
+      using bidx_ge[of \<sigma> k'] not_e_less[OF False] i by auto
+    have "k - blk \<sigma> ?i \<noteq> k' - blk \<sigma> ?i" using kk' k(1) k'(1) by simp
+    moreover have "k - blk \<sigma> ?i < length (db_list \<sigma> ?i)" "k' - blk \<sigma> ?i < length (db_list \<sigma> ?i)"
+      using k k' blk_length[of \<sigma> ?i] by simp_all
+    ultimately show ?thesis
+      using db_list_distinct[OF fin] k k'
+      by (simp add: \<Gamma>\<^sub>Q_block nth_eq_iff_index_eq)
+  qed
+qed
+
+end
+
+subsection \<open>Decoding restricted traces\<close>
+
+text \<open>
+  The encoding loses no information: the MFOTL trace can be read back off the
+  encoded QTL trace by splitting it at the separators.  Here "sep e pi i" is the
+  position of the i-th separator of pi.
+\<close>
+
+primrec sep :: "Formula.name \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> nat" where
+  "sep e \<pi> 0 = (LEAST k. \<Gamma>\<^sub>Q \<pi> k = (e, []))"
+| "sep e \<pi> (Suc i) = (LEAST k. sep e \<pi> i < k \<and> \<Gamma>\<^sub>Q \<pi> k = (e, []))"
+
+definition dec_at :: "Formula.name \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> (Formula.event set \<times> nat)" where
+  "dec_at e \<pi> i = ({\<Gamma>\<^sub>Q \<pi> k | k. (if i = 0 then 0 else Suc (sep e \<pi> (i - 1))) \<le> k \<and> k < sep e \<pi> i},
+     \<tau>\<^sub>Q \<pi> (sep e \<pi> i))"
+
+definition dec :: "Formula.name \<Rightarrow> Formula.event qtrace \<Rightarrow> Formula.event trace" where
+  "dec e \<pi> = Abs_trace (smap (dec_at e \<pi>) nats)"
+
+context efree begin
+
+lemma sep_\<gamma>: "sep e (\<gamma> e \<sigma>) i = \<iota> \<sigma> i"
+proof (induct i)
+  case 0
+  show ?case
+  proof (simp, rule Least_equality)
+    show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> 0) = (e, [])" by simp
+    show "\<iota> \<sigma> 0 \<le> k" if "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" for k
+      using that e_pos_iff \<iota>_mono[of 0 _ \<sigma>] by auto
+  qed
+next
+  case (Suc i)
+  have "(LEAST k. \<iota> \<sigma> i < k \<and> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])) = \<iota> \<sigma> (Suc i)"
+  proof (rule Least_equality)
+    show "\<iota> \<sigma> i < \<iota> \<sigma> (Suc i) \<and> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> (Suc i)) = (e, [])"
+      by (simp add: \<iota>_strict_mono)
+    show "\<iota> \<sigma> (Suc i) \<le> k" if "\<iota> \<sigma> i < k \<and> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" for k
+      using that e_pos_iff by (auto simp: \<iota>_less_iff \<iota>_le_iff)
+  qed
+  with Suc show ?case by simp
+qed
+
+lemma dec_at_\<gamma>: "dec_at e (\<gamma> e \<sigma>) i = (\<Gamma> \<sigma> i, \<tau> \<sigma> i)"
+proof -
+  have blk: "(if i = 0 then 0 else Suc (sep e (\<gamma> e \<sigma>) (i - 1))) = blk \<sigma> i"
+    by (cases i) (auto simp: sep_\<gamma> blk_0 blk_Suc)
+  have "{\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k | k. blk \<sigma> i \<le> k \<and> k < \<iota> \<sigma> i} = \<Gamma> \<sigma> i"
+  proof (intro set_eqI iffI)
+    fix d assume "d \<in> {\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k | k. blk \<sigma> i \<le> k \<and> k < \<iota> \<sigma> i}"
+    then show "d \<in> \<Gamma> \<sigma> i"
+      using \<Gamma>\<^sub>Q_block_mem[OF fin] by auto
+  next
+    fix d assume d: "d \<in> \<Gamma> \<sigma> i"
+    obtain k where "blk \<sigma> i \<le> k" "k < \<iota> \<sigma> i" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = d"
+      using block_mem_\<Gamma>\<^sub>Q[OF fin d, of e] by blast
+    then show "d \<in> {\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k | k. blk \<sigma> i \<le> k \<and> k < \<iota> \<sigma> i}"
+      by auto
+  qed
+  then show ?thesis
+    by (simp add: dec_at_def blk sep_\<gamma>)
+qed
+
+theorem dec_\<gamma>: "dec e (\<gamma> e \<sigma>) = \<sigma>"
+proof -
+  have "smap (dec_at e (\<gamma> e \<sigma>)) nats = Rep_trace \<sigma>"
+    by (rule stream_eq_iff[THEN iffD2, rule_format])
+      (simp add: dec_at_\<gamma> \<Gamma>.rep_eq \<tau>.rep_eq prod_eq_iff)
+  then show ?thesis
+    by (simp add: dec_def Rep_trace_inverse)
+qed
+
+end
+
+subsection \<open>The formula translation\<close>
+
+text \<open>
+  The translation rho of the appendix, with the definitions
+  "P(x) := e() AND Prev ((NOT e()) S p(x))" inlined and with the clause for negation
+  corrected (see the introduction).
+\<close>
+
+abbreviation Ev :: "Formula.name \<Rightarrow> qformula" where "Ev e \<equiv> QPred e []"
+
+fun \<rho> :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho> e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+| "\<rho> e (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho> e (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho> e \<phi>))"
+| "\<rho> e (Formula.Or \<phi> \<psi>) = QOr (\<rho> e \<phi>) (\<rho> e \<psi>)"
+| "\<rho> e (Formula.And \<phi> \<psi>) = QAnd (\<rho> e \<phi>) (\<rho> e \<psi>)"
+| "\<rho> e (Formula.Exists \<phi>) = QExists (\<rho> e \<phi>)"
+| "\<rho> e (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho> e \<phi>)))"
+| "\<rho> e (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho> e \<phi>) (QNeg (Ev e))) (\<rho> e \<psi>))"
+| "\<rho> e _ = undefined"
+
+lemma qsat_Ev[simp]: "qsat \<pi> Map.empty v k (Ev e) = (\<Gamma>\<^sub>Q \<pi> k = (e, []))"
+  by simp
+
+lemma \<rho>_guarded: "supported \<phi> \<Longrightarrow> \<Gamma>\<^sub>Q \<pi> k \<noteq> (e, []) \<Longrightarrow> \<not> qsat \<pi> Map.empty v k (\<rho> e \<phi>)"
+  by (induct \<phi> arbitrary: v) auto
+
+context efree begin
+
+lemma guarded_\<iota>:
+  assumes "supported \<phi>" "qsat (\<gamma> e \<sigma>) Map.empty v j (\<rho> e \<phi>)"
+  shows "\<exists>i'. j = \<iota> \<sigma> i'"
+proof -
+  have "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (e, [])"
+    using \<rho>_guarded[OF assms(1), of "\<gamma> e \<sigma>" j e v] assms(2) by blast
+  then show ?thesis using e_pos_iff by blast
+qed
+
+theorem \<rho>_correct:
+  "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow>
+    qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho> e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+proof (induct \<phi> arbitrary: v i)
+  case (Pred p ts)
+  then have ne: "p \<noteq> e" by auto
+  have "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho> e (Formula.Pred p ts)) \<longleftrightarrow>
+    (0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (p, map (Formula.eval_trm v) ts) \<and>
+       (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))))"
+    by simp
+  also have "\<dots> \<longleftrightarrow> (p, map (Formula.eval_trm v) ts) \<in> \<Gamma> \<sigma> i"
+    by (rule pred_block[OF ne])
+  finally show ?case by simp
+next
+  case (Prev I \<phi>)
+  from Prev.prems have I: "I = all" and sup: "supported \<phi>" and pr: "e \<notin> preds \<phi>" by auto
+  have "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho> e (Formula.Prev I \<phi>)) \<longleftrightarrow>
+    (0 < \<iota> \<sigma> i \<and> (\<exists>j \<le> \<iota> \<sigma> i - 1. qsat (\<gamma> e \<sigma>) Map.empty v j (\<rho> e \<phi>) \<and>
+       (\<forall>m \<in> {j <.. \<iota> \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, []))))"
+    by simp
+  also have "\<dots> \<longleftrightarrow> (0 < i \<and> qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> (i - 1)) (\<rho> e \<phi>))"
+    by (rule prev_block) (rule guarded_\<iota>[OF sup])
+  also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Prev I \<phi>)"
+    using Prev.hyps[OF sup pr] by (simp add: I split: nat.split)
+  finally show ?case .
+next
+  case (Since \<phi> I \<psi>)
+  from Since.prems have I: "I = all" and sup1: "supported \<phi>" and sup2: "supported \<psi>"
+    and pr1: "e \<notin> preds \<phi>" and pr2: "e \<notin> preds \<psi>" by auto
+  have "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho> e (Formula.Since \<phi> I \<psi>)) \<longleftrightarrow>
+    (\<exists>j \<le> \<iota> \<sigma> i. qsat (\<gamma> e \<sigma>) Map.empty v j (\<rho> e \<psi>) \<and>
+      (\<forall>m \<in> {j <.. \<iota> \<sigma> i}. qsat (\<gamma> e \<sigma>) Map.empty v m (\<rho> e \<phi>) \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) m \<noteq> (e, [])))"
+    by simp
+  also have "\<dots> \<longleftrightarrow> (\<exists>i' \<le> i. qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i') (\<rho> e \<psi>) \<and>
+      (\<forall>m' \<in> {i' <.. i}. qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> m') (\<rho> e \<phi>)))"
+    by (rule since_block) (rule guarded_\<iota>[OF sup2])
+  also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Since \<phi> I \<psi>)"
+    using Since.hyps(1)[OF sup1 pr1] Since.hyps(2)[OF sup2 pr2] by (simp add: I)
+  finally show ?case .
+qed simp_all
+
+end
+
+subsection \<open>The translation using QTL definitions\<close>
+
+text \<open>
+  The appendix defines the translation as "rho(phi) where P(x) := e() AND
+  Prev ((NOT e()) S p(x))" for all p in the signature.  Below, sig is the signature
+  (a list of predicate names with their arities) and P is the injective renaming of
+  predicate names used for the definitions.  The theorem T_correct is Theorem 1 in
+  its original formulation, for the corrected translation of negation.
+\<close>
+
+definition qbody :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> nat \<Rightarrow> qformula" where
+  "qbody e p n = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p (map Formula.Var [0 ..< n]))))"
+
+fun \<rho>\<^sub>P :: "Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho>\<^sub>P e P (Formula.Pred p ts) = QPred (P p) ts"
+| "\<rho>\<^sub>P e P (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho>\<^sub>P e P (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>P e P \<phi>))"
+| "\<rho>\<^sub>P e P (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
+| "\<rho>\<^sub>P e P (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
+| "\<rho>\<^sub>P e P (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>P e P \<phi>)"
+| "\<rho>\<^sub>P e P (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>P e P \<phi>)))"
+| "\<rho>\<^sub>P e P (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>P e P \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>P e P \<psi>))"
+| "\<rho>\<^sub>P e P _ = undefined"
+
+definition T :: "Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> (Formula.name \<times> nat) list \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "T e P sig \<phi> = foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) sig (\<rho>\<^sub>P e P \<phi>)"
+
+fun wf_arity :: "(Formula.name \<rightharpoonup> nat) \<Rightarrow> Formula.formula \<Rightarrow> bool" where
+  "wf_arity ar (Formula.Pred p ts) = (ar p = Some (length ts))"
+| "wf_arity ar (Formula.Eq t1 t2) = True"
+| "wf_arity ar (Formula.Neg \<phi>) = wf_arity ar \<phi>"
+| "wf_arity ar (Formula.Or \<phi> \<psi>) = (wf_arity ar \<phi> \<and> wf_arity ar \<psi>)"
+| "wf_arity ar (Formula.And \<phi> \<psi>) = (wf_arity ar \<phi> \<and> wf_arity ar \<psi>)"
+| "wf_arity ar (Formula.Exists \<phi>) = wf_arity ar \<phi>"
+| "wf_arity ar (Formula.Prev I \<phi>) = wf_arity ar \<phi>"
+| "wf_arity ar (Formula.Since \<phi> I \<psi>) = (wf_arity ar \<phi> \<and> wf_arity ar \<psi>)"
+| "wf_arity ar _ = True"
+
+definition Vsig :: "Formula.event qtrace \<Rightarrow> Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> (Formula.name \<times> nat) list \<Rightarrow>
+    (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set)" where
+  "Vsig \<pi> e P sig q = (if q \<in> range P then
+     (case map_of sig (inv P q) of None \<Rightarrow> None
+      | Some n \<Rightarrow> Some (\<lambda>k. {w. length w = n \<and> qsat \<pi> Map.empty w k (qbody e (inv P q) n)}))
+     else None)"
+
+lemma Vsig_notin[simp]: "q \<notin> range P \<Longrightarrow> Vsig \<pi> e P sig q = None"
+  by (simp add: Vsig_def)
+
+lemma Vsig_Nil[simp]: "Vsig \<pi> e P [] = Map.empty"
+  by (rule ext) (simp add: Vsig_def)
+
+lemma dom_Vsig: "dom (Vsig \<pi> e P sig) \<subseteq> range P"
+  by (auto simp: Vsig_def domIff split: if_splits)
+
+lemma Vsig_P_None: "inj P \<Longrightarrow> map_of sig p = None \<Longrightarrow> Vsig \<pi> e P sig (P p) = None"
+  by (simp add: Vsig_def)
+
+lemma Vsig_P_Some: "inj P \<Longrightarrow> map_of sig p = Some n \<Longrightarrow>
+  Vsig \<pi> e P sig (P p) = Some (\<lambda>k. {w. length w = n \<and> qsat \<pi> Map.empty w k (qbody e p n)})"
+  by (simp add: Vsig_def)
+
+lemma Vsig_Cons:
+  assumes "inj P" "p \<notin> fst ` set sig"
+  shows "Vsig \<pi> e P ((p, n) # sig) =
+    (Vsig \<pi> e P sig)(P p \<mapsto> \<lambda>k. {w. length w = n \<and> qsat \<pi> Map.empty w k (qbody e p n)})"
+proof
+  fix q
+  show "Vsig \<pi> e P ((p, n) # sig) q =
+    ((Vsig \<pi> e P sig)(P p \<mapsto> \<lambda>k. {w. length w = n \<and> qsat \<pi> Map.empty w k (qbody e p n)})) q"
+  proof (cases "q \<in> range P")
+    case True
+    then obtain p' where q: "q = P p'" by auto
+    then have inv: "inv P q = p'" using assms(1) by simp
+    show ?thesis
+    proof (cases "p' = p")
+      case True
+      then show ?thesis using q inv by (simp add: Vsig_def)
+    next
+      case False
+      then have "P p' \<noteq> P p" using assms(1) by (simp add: inj_eq)
+      then show ?thesis using q inv False by (simp add: Vsig_def)
+    qed
+  qed (auto simp: Vsig_def)
+qed
+
+lemma qsat_qbody_empty:
+  assumes "dom V \<subseteq> range P" "e \<notin> range P" "p \<notin> range P"
+  shows "qsat \<pi> V w k (qbody e p n) = qsat \<pi> Map.empty w k (qbody e p n)"
+proof -
+  have "V e = None" and "V p = None" using assms by (auto simp: domIff)
+  then show ?thesis by (simp add: qbody_def)
+qed
+
+lemma qsat_foldr_QLet:
+  assumes "inj P" "e \<notin> range P" "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
+    "dom V \<subseteq> range P"
+  shows "qsat \<pi> V v k (foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) sig \<psi>\<^sub>0)
+    = qsat \<pi> (V ++ Vsig \<pi> e P sig) v k \<psi>\<^sub>0"
+  using assms(3-)
+proof (induct sig arbitrary: V)
+  case Nil
+  show ?case by simp
+next
+  case (Cons pn sig)
+  obtain p n where pn: "pn = (p, n)" by (cases pn)
+  let ?f = "\<lambda>k. {w. length w = n \<and> qsat \<pi> Map.empty w k (qbody e p n)}"
+  have p: "p \<notin> range P" "p \<notin> fst ` set sig" using Cons.prems(1,2) pn by auto
+  have c1: "fst ` set sig \<inter> range P = {}" using Cons.prems(1) by auto
+  have c2: "distinct (map fst sig)" using Cons.prems(2) by auto
+  have dom': "dom (V(P p \<mapsto> ?f)) \<subseteq> range P" using Cons.prems(3) by auto
+  have none: "P p \<notin> dom (Vsig \<pi> e P sig)"
+    using Vsig_P_None[OF assms(1), of sig p \<pi> e] p(2) by (simp add: map_of_eq_None_iff domIff)
+  have "qsat \<pi> V v k (foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) (pn # sig) \<psi>\<^sub>0)
+    = qsat \<pi> (V(P p \<mapsto> ?f)) v k (foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) sig \<psi>\<^sub>0)"
+    using qsat_qbody_empty[OF Cons.prems(3) assms(2) p(1)] pn by simp
+  also have "\<dots> = qsat \<pi> (V(P p \<mapsto> ?f) ++ Vsig \<pi> e P sig) v k \<psi>\<^sub>0"
+    by (rule Cons.hyps[OF c1 c2 dom'])
+  also have "V(P p \<mapsto> ?f) ++ Vsig \<pi> e P sig = V ++ Vsig \<pi> e P (pn # sig)"
+    by (simp add: pn Vsig_Cons[OF assms(1) p(2)] map_add_upd_left[OF none])
+  finally show ?case .
+qed
+
+lemma qsat_qbody_Pred:
+  "qsat \<pi> Map.empty (map (Formula.eval_trm v) ts) k (qbody e p (length ts))
+     = qsat \<pi> Map.empty v k (\<rho> e (Formula.Pred p ts))"
+proof -
+  let ?w = "map (Formula.eval_trm v) ts"
+  have "map (Formula.eval_trm ?w) (map Formula.Var [0 ..< length ts]) = map ((!) ?w) [0 ..< length ?w]"
+    by (simp add: comp_def)
+  also have "\<dots> = ?w"
+    by (rule map_nth)
+  finally show ?thesis
+    by (simp add: qbody_def)
+qed
+
+lemma qsat_\<rho>\<^sub>P:
+  assumes P: "inj P" "e \<notin> range P"
+  shows "supported \<phi> \<Longrightarrow> (\<forall>p \<in> preds \<phi>. p \<notin> range P) \<Longrightarrow> wf_arity (map_of sig) \<phi> \<Longrightarrow>
+    qsat \<pi> (Vsig \<pi> e P sig) v k (\<rho>\<^sub>P e P \<phi>) = qsat \<pi> Map.empty v k (\<rho> e \<phi>)"
+proof (induct \<phi> arbitrary: v k)
+  case (Pred p ts)
+  then have "map_of sig p = Some (length ts)" by simp
+  then show ?case
+    using qsat_qbody_Pred[of \<pi> v ts k e p] by (simp add: Vsig_P_Some[OF P(1)])
+qed (simp_all add: P(2))
+
+theorem (in efree) T_correct:
+  assumes P: "inj P" "e \<notin> range P" "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
+    and \<phi>: "supported \<phi>" "e \<notin> preds \<phi>" "preds \<phi> \<inter> range P = {}" "wf_arity (map_of sig) \<phi>"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (T e P sig \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+proof -
+  have pr: "\<forall>p \<in> preds \<phi>. p \<notin> range P" using \<phi>(3) by auto
+  have "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (T e P sig \<phi>)
+      = qsat (\<gamma> e \<sigma>) (Map.empty ++ Vsig (\<gamma> e \<sigma>) e P sig) v (\<iota> \<sigma> i) (\<rho>\<^sub>P e P \<phi>)"
+    unfolding T_def by (rule qsat_foldr_QLet[OF P(1,2,3,4)]) simp
+  also have "\<dots> = qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho> e \<phi>)"
+    using qsat_\<rho>\<^sub>P[OF P(1,2) \<phi>(1) pr \<phi>(4)] by simp
+  also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
+    by (rule \<rho>_correct[OF \<phi>(1,2)])
+  finally show ?thesis .
+qed
+
+
+subsection \<open>The appendix' translation of negation is unsound\<close>
+
+text \<open>
+  rho_p is the translation exactly as printed in the appendix: it differs from rho
+  only in the clause for negation.  For the formula Prev (NOT TT) the two sides of
+  Theorem 1 disagree at every time-point with a non-empty database.  The same
+  problem shows up for TT S (NOT TT) and, more realistically, for formulas such as
+  Prev (NOT p(x)).
+\<close>
+
+fun \<rho>\<^sub>p :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho>\<^sub>p e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+| "\<rho>\<^sub>p e (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho>\<^sub>p e (Formula.Neg \<phi>) = QNeg (\<rho>\<^sub>p e \<phi>)"
+| "\<rho>\<^sub>p e (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>p e \<phi>) (\<rho>\<^sub>p e \<psi>)"
+| "\<rho>\<^sub>p e (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>p e \<phi>) (\<rho>\<^sub>p e \<psi>)"
+| "\<rho>\<^sub>p e (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>p e \<phi>)"
+| "\<rho>\<^sub>p e (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>p e \<phi>)))"
+| "\<rho>\<^sub>p e (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>p e \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>p e \<psi>))"
+| "\<rho>\<^sub>p e _ = undefined"
+
+lemma supported_TT[simp]: "supported Formula.TT"
+  by (simp add: Formula.TT_def Formula.FF_def)
+
+lemma preds_TT[simp]: "preds Formula.TT = {}"
+  by (simp add: Formula.TT_def Formula.FF_def)
+
+lemma qsat_\<rho>\<^sub>p_TT[simp]:
+  "qsat \<pi> Map.empty v k (\<rho>\<^sub>p e Formula.TT) = (\<Gamma>\<^sub>Q \<pi> k = (e, []))"
+  by (simp add: Formula.TT_def Formula.FF_def)
+
+context efree begin
+
+lemma last_block:
+  assumes "\<Gamma> \<sigma> i \<noteq> {}"
+  shows "blk \<sigma> i < \<iota> \<sigma> i" and "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> i - 1) \<noteq> (e, [])"
+proof -
+  have "db_list \<sigma> i \<noteq> []"
+    using assms db_list_set[OF fin, of i] by auto
+  then obtain d ds where "db_list \<sigma> i = d # ds" by (cases "db_list \<sigma> i") auto
+  with blk_length[of \<sigma> i] show lt: "blk \<sigma> i < \<iota> \<sigma> i" by auto
+  show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) (\<iota> \<sigma> i - 1) \<noteq> (e, [])"
+    using lt by (intro blk_not_e[of i "\<iota> \<sigma> i - 1"]) auto
+qed
+
+text \<open>
+  Whenever the database at time-point i is non-empty, the appendix' translation of
+  Prev (Neg psi) is satisfied at the separator position of i, for every psi whose
+  translation fails at the last event position of the block of i.  This is the case
+  for every psi that the (correct) translation guards by the separator atom, e.g.,
+  for TT and for atomic predicates.
+\<close>
+
+lemma \<rho>\<^sub>p_Prev_Neg_spurious:
+  assumes "\<Gamma> \<sigma> i \<noteq> {}" "\<not> qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i - 1) (\<rho>\<^sub>p e \<psi>)"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>p e (Formula.Prev I (Formula.Neg \<psi>)))"
+  using last_block[OF assms(1)] assms(2)
+  by (auto intro!: exI[of _ "\<iota> \<sigma> i - 1"])
+
+theorem \<rho>\<^sub>p_wrong:
+  assumes "\<Gamma> \<sigma> i \<noteq> {}"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>p e (Formula.Prev all (Formula.Neg Formula.TT)))
+    \<noteq> Formula.sat \<sigma> Map.empty v i (Formula.Prev all (Formula.Neg Formula.TT))"
+  using \<rho>\<^sub>p_Prev_Neg_spurious[OF assms, of v Formula.TT all] last_block(2)[OF assms]
+  by (simp split: nat.split)
+
+text \<open>
+  The same happens for the natural policy "at the previous time-point there was no
+  p-event with these arguments", which the paper's translation claims to hold even
+  when such an event is present.
+\<close>
+
+theorem \<rho>\<^sub>p_wrong_Pred:
+  assumes "\<Gamma> \<sigma> i \<noteq> {}" "0 < i" "(p, map (Formula.eval_trm v) ts) \<in> \<Gamma> \<sigma> (i - 1)"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>p e (Formula.Prev all (Formula.Neg (Formula.Pred p ts))))
+    \<noteq> Formula.sat \<sigma> Map.empty v i (Formula.Prev all (Formula.Neg (Formula.Pred p ts)))"
+proof -
+  have "\<not> qsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i - 1) (\<rho>\<^sub>p e (Formula.Pred p ts))"
+    using last_block(2)[OF assms(1)] by simp
+  from \<rho>\<^sub>p_Prev_Neg_spurious[OF assms(1) this] assms(2,3) show ?thesis
+    by (cases i) auto
+qed
+
+end
+
+lift_definition demo :: "Formula.trace" is "smap (\<lambda>i. ({(STR ''p'', [])}, i)) nats"
+  by (auto simp: stream.map_comp stream.map_ident cong: stream.map_cong)
+
+lemma \<Gamma>_demo[simp]: "\<Gamma> demo i = {(STR ''p'', [])}"
+  by transfer simp
+
+lemma efree_demo: "efree (STR ''e'') demo"
+  by unfold_locales auto
+
+theorem \<rho>\<^sub>p_not_correct:
+  fixes \<phi> :: "Formula.formula"
+  defines "\<phi> \<equiv> Formula.Prev all (Formula.Neg Formula.TT)"
+  shows "(\<forall>j. finite (\<Gamma> demo j)) \<and> (\<forall>j. (STR ''e'', []) \<notin> \<Gamma> demo j) \<and>
+    supported \<phi> \<and> STR ''e'' \<notin> preds \<phi> \<and>
+    qsat (\<gamma> (STR ''e'') demo) Map.empty [] (\<iota> demo 0) (\<rho>\<^sub>p (STR ''e'') \<phi>) \<and>
+    \<not> Formula.sat demo Map.empty [] 0 \<phi>"
+  using efree.\<rho>\<^sub>p_wrong[OF efree_demo, of 0 "[]"]
+  by (simp add: \<phi>_def)
 
 end
