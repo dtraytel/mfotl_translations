@@ -35,6 +35,14 @@ text \<open>
     lengths of these enumerations; lemma iota_card shows that these are the
     cardinalities |D_j| used in the paper.
 
+  A separate, final section formalizes the semantics DejaVu actually implements for
+  equality and quantification (dsat), which is not the one of the appendix: equality is
+  restricted to the values the tool has enumerated, and DejaVu has a seen-bounded as
+  well as a domain quantifier.  Under that semantics the translation of the appendix is
+  unsound even with negation repaired (theorems rho_unsound_Eq_Const and
+  rho_unsound_Eq_Var), and a corrected translation rho_D is given and proved correct
+  (rho_D_correct, rho_D_correct_primed).
+
   The main results are:
   rho_correct (Theorem 1 for the corrected translation, with the definitions of the
   where operator inlined), T_correct (the same statement for the translation T,
@@ -43,7 +51,10 @@ text \<open>
   i + (SUM j <= i. |D_j|) as in the paper, restricted_gamma
   (the encoded traces are restricted traces), dec_gamma (the encoding is lossless:
   the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
-  (the counterexample refuting Theorem 1 as stated).
+  (the counterexample refuting Theorem 1 as stated).  For DejaVu's own semantics:
+  rho_D_correct_primed, which is Theorem 1 for the corrected translation rho_D,
+  DejaVu's semantics dsat, and a trace whose first database primes the constants of
+  the policy.
 \<close>
 
 subsection \<open>QTL traces\<close>
@@ -69,6 +80,18 @@ lemma \<tau>\<^sub>Q_mono[simp]: "i \<le> j \<Longrightarrow> \<tau>\<^sub>Q \<s
 lemma ex_le_\<tau>\<^sub>Q: "\<exists>j\<ge>i. x \<le> \<tau>\<^sub>Q \<sigma> j"
   by (transfer fixing: i x) (auto dest!: sincreasing_grD[of _ i x] less_imp_le)
 
+text \<open>
+  The values that have occurred in the trace up to a position.  DejaVu enumerates the
+  data values it encounters and can only talk about enumerated values; see the section
+  on DejaVu's semantics below.
+\<close>
+
+definition known :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data set" where
+  "known \<pi> k = (\<Union>j\<le>k. set (snd (\<Gamma>\<^sub>Q \<pi> j)))"
+
+lemma known_mono: "k \<le> k' \<Longrightarrow> known \<pi> k \<subseteq> known \<pi> k'"
+  by (fastforce simp: known_def)
+
 subsection \<open>QTL syntax and semantics\<close>
 
 text \<open>
@@ -88,6 +111,7 @@ datatype qformula =
   | QNeg "qformula"
   | QAnd "qformula" "qformula"
   | QExists "qformula"
+  | QExistsS "qformula"
   | QPrev "qformula"
   | QSince "qformula" "qformula"
   | QLet Formula.name nat "qformula" "qformula"
@@ -101,6 +125,7 @@ fun qsat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> 
 | "qsat \<sigma> V v i (QNeg \<phi>) = (\<not> qsat \<sigma> V v i \<phi>)"
 | "qsat \<sigma> V v i (QAnd \<phi> \<psi>) = (qsat \<sigma> V v i \<phi> \<and> qsat \<sigma> V v i \<psi>)"
 | "qsat \<sigma> V v i (QExists \<phi>) = (\<exists>z. qsat \<sigma> V (z # v) i \<phi>)"
+| "qsat \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. qsat \<sigma> V (z # v) i \<phi>)"
 | "qsat \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> qsat \<sigma> V v (i - 1) \<phi>)"
 | "qsat \<sigma> V v i (QSince \<phi> \<psi>) = (\<exists>j\<le>i. qsat \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. qsat \<sigma> V v k \<phi>))"
 | "qsat \<sigma> V v i (QLet p n \<phi> \<psi>) =
@@ -985,5 +1010,283 @@ theorem \<rho>\<^sub>p_not_correct:
     \<not> Formula.sat demo Map.empty [] 0 \<phi>"
   using efree.\<rho>\<^sub>p_wrong[OF efree_demo, of 0 "[]"]
   by (simp add: \<phi>_def)
+
+subsection \<open>DejaVu's semantics of equality and quantification\<close>
+
+text \<open>
+  The QTL semantics of the appendix, formalized by qsat above, interprets equality
+  classically and lets the quantifiers range over the whole domain.  DejaVu does
+  neither.  It enumerates the data values it observes, representing each of them by a
+  bit pattern of a BDD, and reserves one pattern for all values that have not been
+  enumerated.  Two consequences, both visible in the tool's sources:
+
+  \<^item> Relations, equality among them, are built only from enumerated values and are
+    accumulated over time (Ast.scala: "relation(x,op,y).or(pre(i))"; Monitor.scala:
+    the functions relation and relationToConstant range over the values touched by the
+    last event and the values enumerated before).  The reserved pattern for values that
+    were never enumerated therefore satisfies no relation.  So an equality holds only
+    for values that have already occurred in the trace, and its truth grows over time,
+    whereas MFOTL equality is time-independent.
+
+  \<^item> DejaVu offers two flavours of quantifier (README): the lower-case "exists x" ranges
+    over the values seen so far, the upper-case "Exists x" over the whole domain.  The
+    translator emits the upper-case ones, which is the right choice for MFOTL, but the
+    upper-case quantifier does not repair equality: the extra, unenumerated values it
+    ranges over satisfy no equality.
+
+  dsat below is the resulting semantics.  It differs from qsat in the clause for
+  equality only, and it interprets the seen-bounded quantifier QExistsS.  Note that
+  known is monotone, which is what the accumulation of relation BDDs amounts to.
+
+  The abstraction we make here is that a value is "known" as soon as it occurs anywhere
+  in the trace.  DejaVu is finer: it enumerates a value for a specific variable, when
+  that variable is matched against the value by an atom of the formula.  Our known is
+  thus an over-approximation of DejaVu's enumeration; a translation proved correct here
+  must additionally make sure that the constants it compares against are enumerated for
+  the variables involved (see the discussion of priming below).
+\<close>
+
+fun dsat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
+    event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool" where
+  "dsat \<sigma> V v i QTT = True"
+| "dsat \<sigma> V v i (QEq t1 t2) =
+    (Formula.eval_trm v t1 = Formula.eval_trm v t2 \<and> Formula.eval_trm v t1 \<in> known \<sigma> i)"
+| "dsat \<sigma> V v i (QPred p ts) = (case V p of
+       None \<Rightarrow> \<Gamma>\<^sub>Q \<sigma> i = (p, map (Formula.eval_trm v) ts)
+     | Some X \<Rightarrow> map (Formula.eval_trm v) ts \<in> X i)"
+| "dsat \<sigma> V v i (QNeg \<phi>) = (\<not> dsat \<sigma> V v i \<phi>)"
+| "dsat \<sigma> V v i (QAnd \<phi> \<psi>) = (dsat \<sigma> V v i \<phi> \<and> dsat \<sigma> V v i \<psi>)"
+| "dsat \<sigma> V v i (QExists \<phi>) = (\<exists>z. dsat \<sigma> V (z # v) i \<phi>)"
+| "dsat \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. dsat \<sigma> V (z # v) i \<phi>)"
+| "dsat \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> dsat \<sigma> V v (i - 1) \<phi>)"
+| "dsat \<sigma> V v i (QSince \<phi> \<psi>) = (\<exists>j\<le>i. dsat \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. dsat \<sigma> V v k \<phi>))"
+| "dsat \<sigma> V v i (QLet p n \<phi> \<psi>) =
+    dsat \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> dsat \<sigma> V w i \<phi>})) v i \<psi>"
+
+lemma dsat_QOr[simp]: "dsat \<sigma> V v i (QOr \<phi> \<psi>) = (dsat \<sigma> V v i \<phi> \<or> dsat \<sigma> V v i \<psi>)"
+  by (simp add: QOr_def)
+
+lemma (in efree) \<Gamma>\<^sub>Q_cases:
+  "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, []) \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<in> \<Gamma> \<sigma> (bidx \<sigma> k)"
+proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])")
+  case False
+  then have "k < \<iota> \<sigma> (bidx \<sigma> k)" by (rule not_e_less)
+  with \<Gamma>\<^sub>Q_block_mem[OF fin bidx_ge] show ?thesis by simp
+qed simp
+
+subsubsection \<open>The translation of the appendix is unsound for DejaVu's equality\<close>
+
+lemma snd_\<Gamma>\<^sub>Q_demo: "snd (\<Gamma>\<^sub>Q (\<gamma> (STR ''e'') demo) j) = []"
+  using efree.\<Gamma>\<^sub>Q_cases[OF efree_demo, of j] by auto
+
+lemma known_demo[simp]: "known (\<gamma> (STR ''e'') demo) k = {}"
+  by (auto simp: known_def snd_\<Gamma>\<^sub>Q_demo)
+
+text \<open>
+  A constant that does not occur in the trace is never enumerated, so an equality with
+  it is false for every assignment.  The MFOTL formula "EXISTS x. x = c" holds at every
+  time-point, its translation holds at none.
+\<close>
+
+theorem \<rho>_unsound_Eq_Const:
+  fixes c :: event_data
+  defines "\<phi> \<equiv> Formula.Exists (Formula.Eq (Formula.Var 0) (Formula.Const c))"
+  shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
+    "Formula.sat demo Map.empty [] i \<phi>"
+    "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] (\<iota> demo i) (\<rho> (STR ''e'') \<phi>)"
+  by (simp_all add: \<phi>_def)
+
+text \<open>
+  Equality between two distinct variables is worse: no priming can repair it, since
+  DejaVu keeps a separate enumeration per variable and the reserved pattern for
+  unenumerated values cannot be matched up across variables.  The MFOTL formula
+  "EXISTS x. EXISTS y. x = y" holds at every time-point, its translation at none.
+\<close>
+
+theorem \<rho>_unsound_Eq_Var:
+  defines "\<phi> \<equiv> Formula.Exists (Formula.Exists (Formula.Eq (Formula.Var 0) (Formula.Var 1)))"
+  shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
+    "Formula.sat demo Map.empty [] i \<phi>"
+    "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] (\<iota> demo i) (\<rho> (STR ''e'') \<phi>)"
+  by (simp_all add: \<phi>_def)
+
+text \<open>
+  Finally, this is why the translator must emit DejaVu's upper-case quantifiers: the
+  seen-bounded ones do not agree with MFOTL's quantifiers.
+\<close>
+
+lemma QExistsS_neq_QExists:
+  "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] k (QExistsS (QNeg (QPred (STR ''q'') [Formula.Var 0])))"
+  "dsat (\<gamma> (STR ''e'') demo) Map.empty [] k (QExists (QNeg (QPred (STR ''q'') [Formula.Var 0])))"
+  by (auto simp: snd_\<Gamma>\<^sub>Q_demo dest!: arg_cong[where f = snd])
+
+subsubsection \<open>A corrected translation\<close>
+
+text \<open>
+  Two corrections are needed, one on the formula and one on the trace.
+
+  On the formula: an equality is only emitted when one side is a variable and the other
+  a constant, and it is emitted with the variable on the left (DejaVu's grammar demands
+  that, and the current translator does not normalize).  All equalities that can be
+  decided syntactically are decided: t = t becomes e(), and an equality between two
+  distinct constants becomes false.  In particular "x = x" is no longer translated to
+  DejaVu's "x = x", which would be false for values that have not been enumerated.
+
+  On the trace: the trace converter has to prime the constants of the policy, that is,
+  the first database must contain an event carrying every constant that the policy
+  compares a variable against.  This is what db_vals below expresses.  Priming is
+  necessary: without it, a constant that never occurs in the trace is never enumerated,
+  and the equality is false for every assignment (theorem rho_unsound_Eq_Const above).
+
+  Equality between two distinct variables is excluded (dsupported) -- theorem
+  rho_unsound_Eq_Var shows that it cannot be translated at all, since DejaVu enumerates
+  values per variable and cannot match up two unenumerated values.  In MonPoly's safe
+  fragment such an equality is a constraint whose variables are bound by predicates of
+  the same conjunction, so that only enumerated values matter; making that precise
+  needs the safety analysis and is left open here.
+
+  Note also that our known over-approximates DejaVu's per-variable enumeration.  For an
+  implementation this means that the priming event must make the constant enumerated
+  for each variable it is compared with; a conjunct that mentions the priming predicate
+  with that variable and is logically neutral, such as "prime(x) | !prime(x)", achieves
+  this.
+\<close>
+
+fun consts_trm :: "Formula.trm \<Rightarrow> event_data set" where
+  "consts_trm (Formula.Const c) = {c}"
+| "consts_trm _ = {}"
+
+fun eq_consts :: "Formula.formula \<Rightarrow> event_data set" where
+  "eq_consts (Formula.Eq t1 t2) = consts_trm t1 \<union> consts_trm t2"
+| "eq_consts (Formula.Neg \<phi>) = eq_consts \<phi>"
+| "eq_consts (Formula.Or \<phi> \<psi>) = eq_consts \<phi> \<union> eq_consts \<psi>"
+| "eq_consts (Formula.And \<phi> \<psi>) = eq_consts \<phi> \<union> eq_consts \<psi>"
+| "eq_consts (Formula.Exists \<phi>) = eq_consts \<phi>"
+| "eq_consts (Formula.Prev I \<phi>) = eq_consts \<phi>"
+| "eq_consts (Formula.Since \<phi> I \<psi>) = eq_consts \<phi> \<union> eq_consts \<psi>"
+| "eq_consts _ = {}"
+
+fun dsupported :: "Formula.formula \<Rightarrow> bool" where
+  "dsupported (Formula.Pred p ts) = supported (Formula.Pred p ts)"
+| "dsupported (Formula.Eq t1 t2) =
+    (supported (Formula.Eq t1 t2) \<and> (t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)))"
+| "dsupported (Formula.Neg \<phi>) = dsupported \<phi>"
+| "dsupported (Formula.Or \<phi> \<psi>) = (dsupported \<phi> \<and> dsupported \<psi>)"
+| "dsupported (Formula.And \<phi> \<psi>) = (dsupported \<phi> \<and> dsupported \<psi>)"
+| "dsupported (Formula.Exists \<phi>) = dsupported \<phi>"
+| "dsupported (Formula.Prev I \<phi>) = (I = all \<and> dsupported \<phi>)"
+| "dsupported (Formula.Since \<phi> I \<psi>) = (dsupported \<phi> \<and> I = all \<and> dsupported \<psi>)"
+| "dsupported _ = False"
+
+lemma dsupported_supported: "dsupported \<phi> \<Longrightarrow> supported \<phi>"
+  by (induct \<phi>) auto
+
+fun \<rho>\<^sub>D :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho>\<^sub>D e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+| "\<rho>\<^sub>D e (Formula.Eq t1 t2) =
+    (if t1 = t2 then Ev e
+     else if Formula.is_Var t1 then QAnd (Ev e) (QEq t1 t2)
+     else if Formula.is_Var t2 then QAnd (Ev e) (QEq t2 t1)
+     else QNeg QTT)"
+| "\<rho>\<^sub>D e (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>D e \<phi>))"
+| "\<rho>\<^sub>D e (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>D e \<phi>) (\<rho>\<^sub>D e \<psi>)"
+| "\<rho>\<^sub>D e (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>D e \<phi>) (\<rho>\<^sub>D e \<psi>)"
+| "\<rho>\<^sub>D e (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>D e \<phi>)"
+| "\<rho>\<^sub>D e (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>D e \<phi>)))"
+| "\<rho>\<^sub>D e (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>D e \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>D e \<psi>))"
+| "\<rho>\<^sub>D e _ = undefined"
+
+text \<open>Under the appendix' QTL semantics the two translations agree.\<close>
+
+lemma qsat_\<rho>\<^sub>D:
+  "dsupported \<phi> \<Longrightarrow> qsat \<pi> V v k (\<rho>\<^sub>D e \<phi>) = qsat \<pi> V v k (\<rho> e \<phi>)"
+proof (induct \<phi> arbitrary: v k)
+  case (Eq t1 t2)
+  then have sup: "supported (Formula.Eq t1 t2)"
+    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)" by simp_all
+  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
+      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
+      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
+      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
+    by (cases t1; cases t2) auto
+  then show ?case by (elim disjE exE) auto
+qed auto
+
+text \<open>
+  Under DejaVu's semantics the corrected translation agrees with the appendix' one,
+  provided the constants compared against are known.
+\<close>
+
+context efree begin
+
+lemma known_\<iota>0_e_pos:
+  assumes "c \<in> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
+  shows "c \<in> known (\<gamma> e \<sigma>) k"
+proof -
+  from assms(2) obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
+  have "\<iota> \<sigma> 0 \<le> k" using i \<iota>_mono[of 0 i \<sigma>] by simp
+  from known_mono[OF this] assms(1) show ?thesis by blast
+qed
+
+lemma dsat_qsat_guarded_Eq:
+  assumes "c \<in> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)"
+  shows "dsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))
+       = qsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))"
+proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])")
+  case True
+  then obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
+  have "known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0) \<subseteq> known (\<gamma> e \<sigma>) k"
+    using i by (simp add: known_mono \<iota>_mono)
+  with assms True show ?thesis by auto
+qed auto
+
+lemma dsat_\<rho>\<^sub>D:
+  "dsupported \<phi> \<Longrightarrow> eq_consts \<phi> \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0) \<Longrightarrow>
+    dsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>D e \<phi>) = qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>D e \<phi>)"
+proof (induct \<phi> arbitrary: v k)
+  case (Eq t1 t2)
+  then have sup: "supported (Formula.Eq t1 t2)"
+    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)"
+    and cs: "eq_consts (Formula.Eq t1 t2) \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)" by simp_all
+  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
+      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
+      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
+      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
+    by (cases t1; cases t2) auto
+  then show ?case using cs by (elim disjE exE) (auto intro: known_\<iota>0_e_pos)
+qed auto
+
+theorem \<rho>\<^sub>D_correct:
+  assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "eq_consts \<phi> \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)"
+  shows "dsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>D e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using dsat_\<rho>\<^sub>D[OF assms(1,3)] qsat_\<rho>\<^sub>D[OF assms(1)]
+    \<rho>_correct[OF dsupported_supported[OF assms(1)] assms(2)]
+  by simp
+
+end
+
+text \<open>
+  The premise on the constants is discharged by priming the first database: it is
+  enough that every constant the policy compares a variable against occurs as an
+  argument of some event of the first database.
+\<close>
+
+definition db_vals :: "Formula.event set \<Rightarrow> event_data set" where
+  "db_vals D = (\<Union>d \<in> D. set (snd d))"
+
+lemma (in efree) db_vals_known: "db_vals (\<Gamma> \<sigma> 0) \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)"
+proof
+  fix c assume "c \<in> db_vals (\<Gamma> \<sigma> 0)"
+  then obtain d where d: "d \<in> \<Gamma> \<sigma> 0" "c \<in> set (snd d)" by (auto simp: db_vals_def)
+  from block_mem_\<Gamma>\<^sub>Q[OF fin d(1), of e] obtain k
+    where k: "blk \<sigma> 0 \<le> k" "k < \<iota> \<sigma> 0" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = d" by blast
+  with d(2) show "c \<in> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)"
+    by (auto simp: known_def intro!: exI[of _ k])
+qed
+
+corollary (in efree) \<rho>\<^sub>D_correct_primed:
+  assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "eq_consts \<phi> \<subseteq> db_vals (\<Gamma> \<sigma> 0)"
+  shows "dsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>D e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using \<rho>\<^sub>D_correct[OF assms(1,2)] assms(3) db_vals_known by blast
 
 end
