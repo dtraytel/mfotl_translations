@@ -46,7 +46,11 @@ text \<open>
   that the final theorem rho_D_correct_prime has no side condition on the trace beyond
   the freshness of the two auxiliary predicate names.  The section closes by refuting an
   alternative reading of DejaVu, in which equality would be standard and quantifiers
-  seen-bounded whenever an equality occurs below them (dsat_neq_ksat).
+  seen-bounded whenever an equality occurs below them (dsat_neq_ksat), and by comparing
+  dsat with the published semantics of QTL: no DejaVu paper's grammar has equality at
+  all, and the encoding of equality that FMCAD 2017 proposes as an extension is a third
+  reading, different from both the classical one and the implemented one
+  (three_readings_of_equality_differ).
 
   The main results are:
   rho_correct (Theorem 1 for the corrected translation, with the definitions of the
@@ -1421,6 +1425,104 @@ proof -
   also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
     using k(1) dsupported_supported[OF \<phi>(1)] by (rule sat_prime)
   finally show ?thesis .
+qed
+
+subsubsection \<open>Comparison with the published semantics of QTL\<close>
+
+text \<open>
+  How does dsat relate to the QTL of the DejaVu papers?
+
+  \<^item> The published logic has no equality.  The grammar is the same in all of them
+    (FMCAD 2017, Fig. in Sect. III; FMSD 2018, Sect. 2; SPIN 2018, Sect. 2; the RV 2018
+    and RV 2020 tutorials; ATVA 2020 for the timed version):
+      phi ::= true | p(a) | p(x) | !phi | phi & phi | (-)phi | phi S phi | EXISTS x. phi
+    with the standard semantics, quantification ranging over the whole domain.  On that
+    fragment dsat and qsat coincide -- they differ in the clause for QEq only -- so our
+    dsat is a conservative extension of the published semantics, and the appendix' QTL
+    table attributes to QTL an operator that no paper defines.
+
+  \<^item> The papers explain why the domain quantifier is sound: an enumeration (the pattern
+    11...1) is reserved for "all values not seen so far", so that, e.g., EXISTS x. !P
+    g(x) is true even when every enumeration is in use (FMSD 2018, Sect. 3.3).  FMSD
+    2018, Sect. 3.4 makes this precise: sets of assignments are "bounded semi-finite
+    sets" over (Delta_1 + {oo}) x ... x (Delta_n + {oo}), where Delta_i are the values
+    seen for the i-th variable and oo denotes all the others (Definition 1); the classes
+    they denote are equal or disjoint (Lemma 1), and union, intersection and complement
+    commute with the denotation (Theorem 1).  That is exactly the invariant the
+    implementation maintains, and it is why negation and quantification are faithful.
+
+  \<^item> Equality does not fit that invariant, and this is a consequence of the papers' own
+    Definition 1, not an artefact of our modelling.  A representable set of assignments
+    is a union of classes; the class where both x and y are oo contains equal as well as
+    distinct pairs, so {(u,v). u = v} is not representable, and neither is {u. u = c}
+    when c is not enumerated.  Theorems rho_unsound_Eq_Var and rho_unsound_Eq_Const
+    above are instances of that limit, and priming the constants is exactly the
+    condition c in Delta_x that makes an equality with a constant representable.
+
+  \<^item> Equality is mentioned once, as a proposed extension, in FMCAD 2017, Sect. IV
+    ("Comparing variables"): "This is encoded as a BDD representing x0 = y0 & x1 = y1 &
+    ... & x(k-1) = y(k-1)", i.e., bitwise equality of the two enumerations.  That is not
+    what DejaVu implements, and the two disagree on unseen values: bitwise equality
+    makes oo equal to oo, whereas the relation BDDs of the implementation never contain
+    oo at all.  psat below formalizes the paper's proposal.  Note also that bitwise
+    equality is only meaningful if the two variables share one enumeration, i.e., if the
+    enumeration is per domain, as FMCAD 2017 has it; the implementation enumerates per
+    variable, as FMSD 2018, Sect. 3.4 has it, which is presumably why it computes
+    relations by iterating over value pairs instead.
+
+  \<^item> The seen-bounded quantifier is published: FMCAD 2017, Sect. IV and FMSD 2018,
+    Sect. 3.3 ("Quantifying over Values Seen so Far") add a construct seen(y) and write
+    the bounded quantification as EXISTS x. (seen(x) & !P g(x)).  Our QExistsS is that
+    combination, and DejaVu's lower-case quantifiers are its surface syntax.
+
+  The theorem below shows that the three readings of equality are pairwise different, on
+  two formulas that contain no predicates at all.  Neither the implementation (dsat) nor
+  the paper's proposal (psat) is the classical reading (qsat).
+\<close>
+
+definition pat :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data option" where
+  "pat \<pi> k u = (if u \<in> known \<pi> k then Some u else None)"
+
+fun psat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
+    event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool" where
+  "psat \<sigma> V v i QTT = True"
+| "psat \<sigma> V v i (QEq t1 t2) =
+    (pat \<sigma> i (Formula.eval_trm v t1) = pat \<sigma> i (Formula.eval_trm v t2))"
+| "psat \<sigma> V v i (QPred p ts) = (case V p of
+       None \<Rightarrow> \<Gamma>\<^sub>Q \<sigma> i = (p, map (Formula.eval_trm v) ts)
+     | Some X \<Rightarrow> map (Formula.eval_trm v) ts \<in> X i)"
+| "psat \<sigma> V v i (QNeg \<phi>) = (\<not> psat \<sigma> V v i \<phi>)"
+| "psat \<sigma> V v i (QAnd \<phi> \<psi>) = (psat \<sigma> V v i \<phi> \<and> psat \<sigma> V v i \<psi>)"
+| "psat \<sigma> V v i (QExists \<phi>) = (\<exists>z. psat \<sigma> V (z # v) i \<phi>)"
+| "psat \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. psat \<sigma> V (z # v) i \<phi>)"
+| "psat \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> psat \<sigma> V v (i - 1) \<phi>)"
+| "psat \<sigma> V v i (QSince \<phi> \<psi>) = (\<exists>j\<le>i. psat \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. psat \<sigma> V v k \<phi>))"
+| "psat \<sigma> V v i (QLet p n \<phi> \<psi>) =
+    psat \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> psat \<sigma> V w i \<phi>})) v i \<psi>"
+
+theorem three_readings_of_equality_differ:
+  defines "\<psi>\<^sub>1 \<equiv> QExists (QExists (QEq (Formula.Var 0) (Formula.Var 1)))"
+      and "\<psi>\<^sub>2 \<equiv> QExists (QExists (QNeg (QEq (Formula.Var 0) (Formula.Var 1))))"
+  shows "qsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    and "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    and "psat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    and "qsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+    and "dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+    and "\<not> psat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+proof -
+  show "qsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    by (simp add: \<psi>\<^sub>1_def)
+  show "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    by (simp add: \<psi>\<^sub>1_def)
+  show "psat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>1"
+    by (simp add: \<psi>\<^sub>1_def pat_def)
+  have ne: "(EInt 0 :: event_data) \<noteq> EString (STR '''')" by simp
+  show "qsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+    using ne by (auto simp: \<psi>\<^sub>2_def)
+  show "dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+    by (simp add: \<psi>\<^sub>2_def)
+  show "\<not> psat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
+    by (simp add: \<psi>\<^sub>2_def pat_def)
 qed
 
 end
