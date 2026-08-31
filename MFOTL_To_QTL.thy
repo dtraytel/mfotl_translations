@@ -13,7 +13,11 @@ text \<open>
   semantics (Formula.sat) of the AFP entry MFODL_Monitor_Optimized, and single out
   the past-only non-metric fragment with the predicate "supported" below.  QTL, its
   traces, and the restricted traces that the trace encoding produces are defined
-  from scratch, following the appendix.
+  from scratch, following the appendix.  Because this theory compares several readings
+  of QTL's equality and quantifiers, satisfaction is defined once, as gsat, parameterized
+  by the interpretation of equality and by the range of the domain quantifier; qsat
+  (the appendix), dsat (DejaVu's implementation), ksat (DejaVu's documentation) and psat
+  (the encoding proposed in FMCAD 2017) are instances of it.
 
   Two deviations from the appendix are worth pointing out.
 
@@ -23,7 +27,8 @@ text \<open>
     whereas NOT rho(phi) holds at every non-separator position.  Since rho evaluates
     its arguments at non-separator positions as well (inside the S operators
     introduced for the previous and the since operator), spurious satisfactions
-    arise.  The last subsection exhibits a counterexample: for the formula
+    arise.  The subsection on the unsoundness of the appendix' translation of
+    negation exhibits a counterexample: for the formula
     Prev (NOT TT), which no trace ever satisfies, the translation holds at every
     separator position whose database is non-empty.  We therefore verify the
     corrected clause rho(NOT phi) = e() AND NOT rho(phi).  The translation as
@@ -41,7 +46,7 @@ text \<open>
   well as a domain quantifier.  Under that semantics the translation of the appendix is
   unsound even with negation repaired (theorems rho_unsound_Eq_Const and
   rho_unsound_Eq_Var), and a corrected translation rho_D is given and proved correct
-  (rho_D_correct, rho_D_correct_primed).  Correctness needs the constants of the policy
+  (rho_D_correct, rho_D_correct_db_vals).  Correctness needs the constants of the policy
   to be primed; letting the trace conversion do the priming discharges that premise, so
   that the final theorem rho_D_correct_prime has no side condition on the trace beyond
   the freshness of the two auxiliary predicate names.  The section closes by refuting an
@@ -941,7 +946,6 @@ corollary (in efree) T_correct_card:
       \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
   using T_correct[OF P \<phi>] by (simp add: \<iota>_card[OF fin, symmetric])
 
-
 subsection \<open>The appendix' translation of negation is unsound\<close>
 
 text \<open>
@@ -1294,7 +1298,7 @@ proof
     by (auto simp: known_def intro!: exI[of _ k])
 qed
 
-corollary (in efree) \<rho>\<^sub>D_correct_primed:
+corollary (in efree) \<rho>\<^sub>D_correct_db_vals:
   assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "eq_consts \<phi> \<subseteq> db_vals (\<Gamma> \<sigma> 0)"
   shows "dsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>D e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
   using \<rho>\<^sub>D_correct[OF assms(1,2)] assms(3) db_vals_known by blast
@@ -1382,7 +1386,7 @@ text \<open>
   converter add a priming event: a single event, with a fresh predicate name and all
   constants of the policy as its arguments.  We add it to every database, which is the
   simplest thing to formalize; adding it to the first one only works just as well, that
-  being exactly the premise of rho_D_correct_primed.
+  being exactly the premise of rho_D_correct_db_vals.
 \<close>
 
 lemma finite_consts_trm[simp]: "finite (consts_trm t)"
@@ -1430,7 +1434,7 @@ proof -
     using fin fresh by unfold_locales
   have "eq_consts \<phi> \<subseteq> db_vals (\<Gamma> (prime k \<phi> \<sigma>) 0)"
     by (auto simp: db_vals_def prime_ev_def)
-  from \<rho>\<^sub>D_correct_primed[OF \<phi>(1,2) this]
+  from \<rho>\<^sub>D_correct_db_vals[OF \<phi>(1,2) this]
   have "dsat (\<gamma> e (prime k \<phi> \<sigma>)) Map.empty v (\<iota> (prime k \<phi> \<sigma>) i) (\<rho>\<^sub>D e \<phi>)
       = Formula.sat (prime k \<phi> \<sigma>) Map.empty v i \<phi>" .
   also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
