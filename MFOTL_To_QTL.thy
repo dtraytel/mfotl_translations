@@ -46,10 +46,13 @@ text \<open>
   that the final theorem rho_D_correct_prime has no side condition on the trace beyond
   the freshness of the two auxiliary predicate names.  The section closes by refuting an
   alternative reading of DejaVu, in which equality would be standard and quantifiers
-  seen-bounded whenever an equality occurs below them (dsat_neq_ksat), and by comparing
-  dsat with the published semantics of QTL: no DejaVu paper's grammar has equality at
-  all, and the encoding of equality that FMCAD 2017 proposes as an extension is a third
-  reading, different from both the classical one and the implemented one
+  seen-bounded whenever a relation occurs below them (dsat_neq_ksat).  That second
+  reading is the one SPIN 2018, Sect. 5 prescribes, and the implementation does not
+  follow it, so dsat models the code and ksat the documentation.  The section closes by
+  comparing both with the published semantics of QTL: the core logic of all the papers
+  has no equality, SPIN 2018 documents the seen-restricted relations that dsat
+  formalizes, and the earlier encoding proposed in FMCAD 2017 is a third reading,
+  different from both the classical one and the implemented one
   (three_readings_of_equality_differ).
 
   The main results are:
@@ -1300,9 +1303,21 @@ corollary (in efree) \<rho>\<^sub>D_correct_primed:
 subsubsection \<open>An alternative reading of DejaVu's semantics, and why it is not the one\<close>
 
 text \<open>
-  One could read DejaVu differently: equality is standard, and a quantifier turns into
-  the seen-bounded one as soon as an equality occurs below it.  ksat below formalizes
-  that reading.  It is not equivalent to dsat, and it is not what DejaVu does.
+  There is a second reading: equality is standard, and a quantifier turns into the
+  seen-bounded one as soon as a relation over its variable occurs below it.  ksat below
+  formalizes it.  This is not an invented alternative: it is what SPIN 2018, Sect. 5
+  prescribes.  Having observed that a formula such as "ALL x. (p(x) -> EXISTS y. x > y)"
+  is ambiguous, because the intended range of y is unclear, that paper writes: "To solve
+  ambiguity, we chose an alternative implementation; we analyze the formulas, and if a
+  relation contains an occurrence of a variable x in the scope of a quantification ALL x
+  or EXISTS x, we change the quantification into the seen-bounded one."
+
+  The implementation does not do this.  The seen-bounded quantifiers are constructed
+  only by the parser, from the lower-case keywords (Parser.scala; this holds for every
+  commit in the repository's history), the boundedness flag reaching declareVariables
+  comes from that keyword alone, and Exists translates to the plain abstraction
+  "now(i).exist(quantvar)" with no seen conjunct.  So the documented rewriting and the
+  code diverge, and dsat models the code while ksat models the documentation.
 
   In DejaVu a variable ranges over the bit patterns of the values enumerated for it,
   plus one reserved pattern standing for everything not enumerated.  Negation is the
@@ -1320,7 +1335,14 @@ text \<open>
   The upper-case property is violated everywhere precisely because the reserved pattern
   for x satisfies no relation, so the body is false for it and the Forall fails at every
   position -- exactly what dsat predicts, and not what the alternative reading predicts,
-  which would make the two specifications agree.
+  which would make the two specifications agree.  Under the rewriting of SPIN 2018,
+  Sect. 5 the upper-case specification would be turned into the lower-case one and both
+  would yield events 2 to 6.
+
+  Which of the two a translation should target is not a formality: under ksat the
+  quantifiers of a translated policy would silently range over seen values wherever an
+  equality occurs below them, so that the corrected translation below would need MFOTL's
+  range restriction, rather than priming, to be correct.  We target the implementation.
 \<close>
 
 fun has_eq :: "qformula \<Rightarrow> bool" where
@@ -1432,14 +1454,24 @@ subsubsection \<open>Comparison with the published semantics of QTL\<close>
 text \<open>
   How does dsat relate to the QTL of the DejaVu papers?
 
-  \<^item> The published logic has no equality.  The grammar is the same in all of them
-    (FMCAD 2017, Fig. in Sect. III; FMSD 2018, Sect. 2; SPIN 2018, Sect. 2; the RV 2018
-    and RV 2020 tutorials; ATVA 2020 for the timed version):
+  \<^item> The core logic carries no equality.  Its grammar is the same in all of them
+    (FMCAD 2017, Sect. III; FMSD 2018, Sect. 2; SPIN 2018, Sect. 2; the RV 2018 and RV
+    2020 tutorials; ATVA 2020 for the timed version):
       phi ::= true | p(a) | p(x) | !phi | phi & phi | (-)phi | phi S phi | EXISTS x. phi
     with the standard semantics, quantification ranging over the whole domain.  On that
     fragment dsat and qsat coincide -- they differ in the clause for QEq only -- so our
-    dsat is a conservative extension of the published semantics, and the appendix' QTL
-    table attributes to QTL an operator that no paper defines.
+    dsat is a conservative extension of the core published semantics.  Relations are an
+    extension, treated in a separate section of two of the papers, see below.
+
+  \<^item> SPIN 2018, Sect. 5 ("Arithmetic Relations") gives relations the semantics dsat
+    formalizes: "now(x > y) returns a 1 when x0, ..., x(k-1) represents the enumeration
+    for some seen value a, and y0, ..., y(k-1) represents the enumeration of some seen
+    value b, where b > a", updated incrementally by "now(x > y) := or(pre(x > y), B)".
+    That is the restriction to enumerated values and the accumulation over time, which
+    is exactly what our known and its monotonicity express, and what Ast.scala and
+    Monitor.scala implement.  So the clause of dsat for equality is the documented one.
+    The same section then prescribes the quantifier rewriting that the implementation
+    does not perform; see the discussion of ksat above.
 
   \<^item> The papers explain why the domain quantifier is sound: an enumeration (the pattern
     11...1) is reserved for "all values not seen so far", so that, e.g., EXISTS x. !P
@@ -1459,7 +1491,7 @@ text \<open>
     above are instances of that limit, and priming the constants is exactly the
     condition c in Delta_x that makes an equality with a constant representable.
 
-  \<^item> Equality is mentioned once, as a proposed extension, in FMCAD 2017, Sect. IV
+  \<^item> An earlier and different encoding is proposed in FMCAD 2017, Sect. IV
     ("Comparing variables"): "This is encoded as a BDD representing x0 = y0 & x1 = y1 &
     ... & x(k-1) = y(k-1)", i.e., bitwise equality of the two enumerations.  That is not
     what DejaVu implements, and the two disagree on unseen values: bitwise equality
