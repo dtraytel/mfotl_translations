@@ -181,9 +181,6 @@ fun preds :: "Formula.formula \<Rightarrow> Formula.name set" where
 lemma mem_all[simp]: "mem n all"
   by (transfer) simp
 
-lemma sat_Prev_alt: "Formula.sat \<sigma> V v i (Formula.Prev I \<phi>) = (0 < i \<and> mem (\<tau> \<sigma> i - \<tau> \<sigma> (i - 1)) I \<and> Formula.sat \<sigma> V v (i - 1) \<phi>)"
-  by (cases i) auto
-
 subsection \<open>Encoding traces\<close>
 
 text \<open>
@@ -226,9 +223,6 @@ qed simp
 
 lemma \<iota>_mono: "i \<le> j \<Longrightarrow> \<iota> \<sigma> i \<le> \<iota> \<sigma> j"
   using \<iota>_strict_mono[of i j \<sigma>] by (cases "i = j") auto
-
-lemma \<iota>_inj: "\<iota> \<sigma> i = \<iota> \<sigma> j \<Longrightarrow> i = j"
-  by (metis \<iota>_strict_mono less_irrefl linorder_neqE_nat)
 
 lemma \<iota>_less_iff: "\<iota> \<sigma> i < \<iota> \<sigma> j \<longleftrightarrow> i < j"
   by (metis \<iota>_strict_mono \<iota>_mono leD not_le_imp_less)
@@ -806,9 +800,6 @@ lemma Vsig_notin[simp]: "q \<notin> range P \<Longrightarrow> Vsig \<pi> e P sig
 lemma Vsig_Nil[simp]: "Vsig \<pi> e P [] = Map.empty"
   by (rule ext) (simp add: Vsig_def)
 
-lemma dom_Vsig: "dom (Vsig \<pi> e P sig) \<subseteq> range P"
-  by (auto simp: Vsig_def domIff split: if_splits)
-
 lemma Vsig_P_None: "inj P \<Longrightarrow> map_of sig p = None \<Longrightarrow> Vsig \<pi> e P sig (P p) = None"
   by (simp add: Vsig_def)
 
@@ -1199,6 +1190,19 @@ fun dsupported :: "Formula.formula \<Rightarrow> bool" where
 lemma dsupported_supported: "dsupported \<phi> \<Longrightarrow> supported \<phi>"
   by (induct \<phi>) auto
 
+text \<open>
+  The equalities that dsupported admits are of four shapes; all three translations of
+  equality below are justified by this case distinction.
+\<close>
+
+lemma dsupported_Eq_cases:
+  assumes "dsupported (Formula.Eq t1 t2)"
+  shows "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
+    \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
+    \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
+    \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
+  using assms by (cases t1; cases t2) auto
+
 fun \<rho>\<^sub>D :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
   "\<rho>\<^sub>D e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
 | "\<rho>\<^sub>D e (Formula.Eq t1 t2) =
@@ -1220,14 +1224,7 @@ lemma qsat_\<rho>\<^sub>D:
   "dsupported \<phi> \<Longrightarrow> qsat \<pi> V v k (\<rho>\<^sub>D e \<phi>) = qsat \<pi> V v k (\<rho> e \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
-  then have sup: "supported (Formula.Eq t1 t2)"
-    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)" by simp_all
-  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
-      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
-      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
-      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
-    by (cases t1; cases t2) auto
-  then show ?case by (elim disjE exE) auto
+  from dsupported_Eq_cases[OF Eq.prems] show ?case by (elim disjE exE) auto
 qed auto
 
 text \<open>
@@ -1246,32 +1243,13 @@ proof -
   from known_mono[OF this] assms(1) show ?thesis by blast
 qed
 
-lemma dsat_qsat_guarded_Eq:
-  assumes "c \<in> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)"
-  shows "dsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))
-       = qsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))"
-proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])")
-  case True
-  then obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
-  have "known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0) \<subseteq> known (\<gamma> e \<sigma>) k"
-    using i by (simp add: known_mono \<iota>_mono)
-  with assms True show ?thesis by auto
-qed auto
-
 lemma dsat_\<rho>\<^sub>D:
   "dsupported \<phi> \<Longrightarrow> eq_consts \<phi> \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0) \<Longrightarrow>
     dsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>D e \<phi>) = qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>D e \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
-  then have sup: "supported (Formula.Eq t1 t2)"
-    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)"
-    and cs: "eq_consts (Formula.Eq t1 t2) \<subseteq> known (\<gamma> e \<sigma>) (\<iota> \<sigma> 0)" by simp_all
-  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
-      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
-      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
-      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
-    by (cases t1; cases t2) auto
-  then show ?case using cs by (elim disjE exE) (auto intro: known_\<iota>0_e_pos)
+  from dsupported_Eq_cases[OF Eq.prems(1)] show ?case
+    using Eq.prems(2) by (elim disjE exE) (auto intro: known_\<iota>0_e_pos)
 qed auto
 
 theorem \<rho>\<^sub>D_correct:
@@ -1638,25 +1616,36 @@ qed auto
 
 context efree begin
 
+text \<open>
+  The lookup of a priming event is equivalent, at every separator position, to the
+  equality it replaces -- and both are false elsewhere.
+\<close>
+
 lemma qsat_lookup:
-  assumes "(K c, [c]) \<in> \<Gamma> \<sigma> 0"
-    and "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
-    and "K c \<noteq> e" and "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
-  shows "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x])) = (v ! x = c)"
-proof
-  assume "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
-  then obtain j where j: "j \<le> k" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [v ! x])" by auto
-  from \<Gamma>\<^sub>Q_cases[of j] j(2) assms(3) have "(K c, [v ! x]) \<in> \<Gamma> \<sigma> (bidx \<sigma> j)" by auto
-  from assms(2)[OF this] show "v ! x = c" by simp
-next
-  assume vx: "v ! x = c"
-  from assms(4) obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
-  from block_mem_\<Gamma>\<^sub>Q[OF fin assms(1), of e] obtain j
-    where j: "blk \<sigma> 0 \<le> j" "j < \<iota> \<sigma> 0" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [c])" by blast
-  from j(2) i have "j \<le> k" using \<iota>_mono[of 0 i \<sigma>] by simp
-  with j(3) vx show "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
-    by auto
-qed
+  assumes K1: "(K c, [c]) \<in> \<Gamma> \<sigma> 0"
+    and K2: "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
+    and K3: "K c \<noteq> e"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QSince QTT (QPred (K c) [Formula.Var x])))
+       = qsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))"
+proof (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])")
+  case True
+  have "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x])) = (v ! x = c)"
+  proof
+    assume "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
+    then obtain j where j: "j \<le> k" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [v ! x])" by auto
+    from \<Gamma>\<^sub>Q_cases[of j] j(2) K3 have "(K c, [v ! x]) \<in> \<Gamma> \<sigma> (bidx \<sigma> j)" by auto
+    from K2[OF this] show "v ! x = c" by simp
+  next
+    assume vx: "v ! x = c"
+    from True obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
+    from block_mem_\<Gamma>\<^sub>Q[OF fin K1, of e] obtain j
+      where j: "blk \<sigma> 0 \<le> j" "j < \<iota> \<sigma> 0" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [c])" by blast
+    from j(2) i have "j \<le> k" using \<iota>_mono[of 0 i \<sigma>] by simp
+    with j(3) vx show "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
+      by auto
+  qed
+  with True show ?thesis by simp
+qed simp
 
 lemma qsat_\<rho>\<^sub>K:
   assumes K1: "\<And>c. c \<in> C \<Longrightarrow> (K c, [c]) \<in> \<Gamma> \<sigma> 0"
@@ -1666,48 +1655,17 @@ lemma qsat_\<rho>\<^sub>K:
     qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>K e K \<phi>) = qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho> e \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
-  then have sup: "supported (Formula.Eq t1 t2)"
-    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)"
-    and cs: "eq_consts (Formula.Eq t1 t2) \<subseteq> C" by simp_all
-  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
-      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
-      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
-      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
-    by (cases t1; cases t2) auto
-  then show ?case
-  proof (elim disjE exE conjE)
-    fix x assume "t1 = Formula.Var x" "t2 = Formula.Var x"
-    then show ?thesis by simp
-  next
-    fix x c assume t: "t1 = Formula.Var x" "t2 = Formula.Const c"
-    with cs have cC: "c \<in> C" by simp
-    have look: "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))
-        = (v ! x = c)" if e_pos: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
-    proof (rule qsat_lookup)
-      show "(K c, [c]) \<in> \<Gamma> \<sigma> 0" by (rule K1[OF cC])
-      show "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
-        by (rule K2[OF cC])
-      show "K c \<noteq> e" by (rule K3)
-      show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" by (rule e_pos)
-    qed
-    show ?thesis using t look by (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])") auto
-  next
-    fix c x assume t: "t1 = Formula.Const c" "t2 = Formula.Var x"
-    with cs have cC: "c \<in> C" by simp
-    have look: "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))
-        = (v ! x = c)" if e_pos: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
-    proof (rule qsat_lookup)
-      show "(K c, [c]) \<in> \<Gamma> \<sigma> 0" by (rule K1[OF cC])
-      show "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
-        by (rule K2[OF cC])
-      show "K c \<noteq> e" by (rule K3)
-      show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" by (rule e_pos)
-    qed
-    show ?thesis using t look by (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])") auto
-  next
-    fix c d assume "t1 = Formula.Const c" "t2 = Formula.Const d"
-    then show ?thesis by auto
+  have look: "qsat (\<gamma> e \<sigma>) Map.empty v k
+        (QAnd (Ev e) (QSince QTT (QPred (K c) [Formula.Var x])))
+      = qsat (\<gamma> e \<sigma>) Map.empty v k (QAnd (Ev e) (QEq (Formula.Var x) (Formula.Const c)))"
+    if "c \<in> C" for c x
+  proof (rule qsat_lookup)
+    show "(K c, [c]) \<in> \<Gamma> \<sigma> 0" by (rule K1[OF that])
+    show "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]" by (rule K2[OF that])
+    show "K c \<noteq> e" by (rule K3)
   qed
+  from dsupported_Eq_cases[OF Eq.prems(1)] show ?case
+    using Eq.prems(2) look by (elim disjE exE) auto
 qed auto
 
 end
