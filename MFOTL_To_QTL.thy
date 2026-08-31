@@ -48,7 +48,12 @@ text \<open>
   alternative reading of DejaVu, in which equality would be standard and quantifiers
   seen-bounded whenever a relation occurs below them (dsat_neq_ksat).  That second
   reading is the one SPIN 2018, Sect. 5 prescribes, and the implementation does not
-  follow it, so dsat models the code and ksat the documentation.  The section closes by
+  follow it, so dsat models the code and ksat the documentation.  Both are targeted:
+  rho_D is correct for the implemented semantics (it emits equalities and needs the
+  constants primed as data), and rho_K is correct for the documented one as well as for
+  the implemented one, by emitting no equality at all -- an equality with a constant
+  becomes a lookup of a priming event carrying that constant, which no quantifier
+  bounding can affect (rho_K_correct_ksat, rho_K_correct_dsat).  The section closes by
   comparing both with the published semantics of QTL: the core logic of all the papers
   has no equality, SPIN 2018 documents the seen-restricted relations that dsat
   formalizes, and the earlier encoding proposed in FMCAD 2017 is a third reading,
@@ -65,7 +70,9 @@ text \<open>
   the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
   (the counterexample refuting Theorem 1 as stated).  For DejaVu's own semantics:
   rho_D_correct_prime, which is Theorem 1 for the corrected translation rho_D,
-  DejaVu's semantics dsat, and a primed trace conversion.
+  DejaVu's implemented semantics dsat, and a primed trace conversion; and
+  rho_K_correct_ksat together with rho_K_correct_dsat, which are Theorem 1 for the
+  translation rho_K under the documented and the implemented semantics alike.
 \<close>
 
 subsection \<open>QTL traces\<close>
@@ -1556,5 +1563,209 @@ proof -
   show "\<not> psat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>\<^sub>2"
     by (simp add: \<psi>\<^sub>2_def pat_def)
 qed
+
+subsubsection \<open>A translation for the documented semantics\<close>
+
+text \<open>
+  Under ksat an equality is harmless in itself -- it is interpreted classically -- but it
+  bounds every quantifier over a variable it mentions.  Priming does not repair that: a
+  policy like "EXISTS x. (x \<noteq> c AND NOT p(x))" is satisfied by values outside the trace,
+  and no priming makes those available to a seen-bounded quantifier.
+
+  The translation below therefore emits no equality at all.  Instead of priming the
+  constants as data, we prime them as events: the trace conversion adds, for every
+  constant c of the policy, an event K c (c) with a predicate name K c reserved for that
+  constant.  An equality x = c then becomes the lookup "P (K c)(x)", which holds for
+  exactly the assignments with x = c, and contains no relation, so no quantifier is
+  bounded.
+
+  The result is stronger than rho_D: since rho_K produces no equality, all three
+  semantics agree on its output, and it is correct for the documented semantics (ksat)
+  as well as for the implemented one (dsat).  It also needs no assumption about the
+  values in the trace -- only that the auxiliary predicate names are fresh.
+\<close>
+
+definition kprime :: "(event_data \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> Formula.trace \<Rightarrow> Formula.trace"
+  where "kprime K \<phi> \<sigma> = map_\<Gamma> (\<lambda>D. D \<union> (\<lambda>c. (K c, [c])) ` eq_consts \<phi>) \<sigma>"
+
+lemma \<Gamma>_kprime[simp]: "\<Gamma> (kprime K \<phi> \<sigma>) i = \<Gamma> \<sigma> i \<union> (\<lambda>c. (K c, [c])) ` eq_consts \<phi>"
+  by (simp add: kprime_def)
+
+lemma \<tau>_kprime[simp]: "\<tau> (kprime K \<phi> \<sigma>) i = \<tau> \<sigma> i"
+  by (simp add: kprime_def)
+
+lemma sat_kprime:
+  "(\<forall>c. K c \<notin> preds \<psi>) \<Longrightarrow> supported \<psi> \<Longrightarrow>
+    Formula.sat (kprime K \<phi> \<sigma>) V v i \<psi> = Formula.sat \<sigma> V v i \<psi>"
+  by (induct \<psi> arbitrary: v i) (auto split: nat.split option.split)
+
+fun \<rho>\<^sub>K :: "Formula.name \<Rightarrow> (event_data \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho>\<^sub>K e K (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+| "\<rho>\<^sub>K e K (Formula.Eq (Formula.Var x) (Formula.Const c)) =
+     QAnd (Ev e) (QSince QTT (QPred (K c) [Formula.Var x]))"
+| "\<rho>\<^sub>K e K (Formula.Eq (Formula.Const c) (Formula.Var x)) =
+     QAnd (Ev e) (QSince QTT (QPred (K c) [Formula.Var x]))"
+| "\<rho>\<^sub>K e K (Formula.Eq t1 t2) = (if t1 = t2 then Ev e else QNeg QTT)"
+| "\<rho>\<^sub>K e K (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>K e K \<phi>))"
+| "\<rho>\<^sub>K e K (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>K e K \<phi>) (\<rho>\<^sub>K e K \<psi>)"
+| "\<rho>\<^sub>K e K (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>K e K \<phi>) (\<rho>\<^sub>K e K \<psi>)"
+| "\<rho>\<^sub>K e K (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>K e K \<phi>)"
+| "\<rho>\<^sub>K e K (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>K e K \<phi>)))"
+| "\<rho>\<^sub>K e K (Formula.Since \<phi> I \<psi>) =
+     QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>K e K \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>K e K \<psi>))"
+| "\<rho>\<^sub>K e K _ = undefined"
+
+text \<open>The translation emits no relation, so no quantifier of its output is bounded.\<close>
+
+lemma has_eq_\<rho>\<^sub>K: "dsupported \<phi> \<Longrightarrow> \<not> has_eq (\<rho>\<^sub>K e K \<phi>)"
+  by (induct \<phi> rule: \<rho>\<^sub>K.induct) (auto simp: QOr_def)
+
+lemma ksat_qsat: "\<not> has_eq \<psi> \<Longrightarrow> ksat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
+proof (induct \<psi> arbitrary: V v k)
+  case (QLet p n \<phi> \<psi>)
+  then have "(\<lambda>i. {w. length w = n \<and> ksat \<pi> V w i \<phi>})
+    = (\<lambda>i. {w. length w = n \<and> qsat \<pi> V w i \<phi>})" by auto
+  with QLet show ?case by simp
+qed auto
+
+lemma dsat_qsat_noeq: "\<not> has_eq \<psi> \<Longrightarrow> dsat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
+proof (induct \<psi> arbitrary: V v k)
+  case (QLet p n \<phi> \<psi>)
+  then have "(\<lambda>i. {w. length w = n \<and> dsat \<pi> V w i \<phi>})
+    = (\<lambda>i. {w. length w = n \<and> qsat \<pi> V w i \<phi>})" by auto
+  with QLet show ?case by simp
+qed auto
+
+context efree begin
+
+lemma qsat_lookup:
+  assumes "(K c, [c]) \<in> \<Gamma> \<sigma> 0"
+    and "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
+    and "K c \<noteq> e" and "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
+  shows "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x])) = (v ! x = c)"
+proof
+  assume "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
+  then obtain j where j: "j \<le> k" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [v ! x])" by auto
+  from \<Gamma>\<^sub>Q_cases[of j] j(2) assms(3) have "(K c, [v ! x]) \<in> \<Gamma> \<sigma> (bidx \<sigma> j)" by auto
+  from assms(2)[OF this] show "v ! x = c" by simp
+next
+  assume vx: "v ! x = c"
+  from assms(4) obtain i where i: "k = \<iota> \<sigma> i" using e_pos_iff by blast
+  from block_mem_\<Gamma>\<^sub>Q[OF fin assms(1), of e] obtain j
+    where j: "blk \<sigma> 0 \<le> j" "j < \<iota> \<sigma> 0" "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) j = (K c, [c])" by blast
+  from j(2) i have "j \<le> k" using \<iota>_mono[of 0 i \<sigma>] by simp
+  with j(3) vx show "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))"
+    by auto
+qed
+
+lemma qsat_\<rho>\<^sub>K:
+  assumes K1: "\<And>c. c \<in> C \<Longrightarrow> (K c, [c]) \<in> \<Gamma> \<sigma> 0"
+    and K2: "\<And>j r as c. c \<in> C \<Longrightarrow> (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
+    and K3: "\<And>c. K c \<noteq> e"
+  shows "dsupported \<phi> \<Longrightarrow> eq_consts \<phi> \<subseteq> C \<Longrightarrow>
+    qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho>\<^sub>K e K \<phi>) = qsat (\<gamma> e \<sigma>) Map.empty v k (\<rho> e \<phi>)"
+proof (induct \<phi> arbitrary: v k)
+  case (Eq t1 t2)
+  then have sup: "supported (Formula.Eq t1 t2)"
+    and alt: "t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)"
+    and cs: "eq_consts (Formula.Eq t1 t2) \<subseteq> C" by simp_all
+  from sup alt have "(\<exists>x. t1 = Formula.Var x \<and> t2 = Formula.Var x)
+      \<or> (\<exists>x c. t1 = Formula.Var x \<and> t2 = Formula.Const c)
+      \<or> (\<exists>c x. t1 = Formula.Const c \<and> t2 = Formula.Var x)
+      \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
+    by (cases t1; cases t2) auto
+  then show ?case
+  proof (elim disjE exE conjE)
+    fix x assume "t1 = Formula.Var x" "t2 = Formula.Var x"
+    then show ?thesis by simp
+  next
+    fix x c assume t: "t1 = Formula.Var x" "t2 = Formula.Const c"
+    with cs have cC: "c \<in> C" by simp
+    have look: "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))
+        = (v ! x = c)" if e_pos: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
+    proof (rule qsat_lookup)
+      show "(K c, [c]) \<in> \<Gamma> \<sigma> 0" by (rule K1[OF cC])
+      show "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
+        by (rule K2[OF cC])
+      show "K c \<noteq> e" by (rule K3)
+      show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" by (rule e_pos)
+    qed
+    show ?thesis using t look by (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])") auto
+  next
+    fix c x assume t: "t1 = Formula.Const c" "t2 = Formula.Var x"
+    with cs have cC: "c \<in> C" by simp
+    have look: "qsat (\<gamma> e \<sigma>) Map.empty v k (QSince QTT (QPred (K c) [Formula.Var x]))
+        = (v ! x = c)" if e_pos: "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])"
+    proof (rule qsat_lookup)
+      show "(K c, [c]) \<in> \<Gamma> \<sigma> 0" by (rule K1[OF cC])
+      show "\<And>j r as. (r, as) \<in> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
+        by (rule K2[OF cC])
+      show "K c \<noteq> e" by (rule K3)
+      show "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])" by (rule e_pos)
+    qed
+    show ?thesis using t look by (cases "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, [])") auto
+  next
+    fix c d assume "t1 = Formula.Const c" "t2 = Formula.Const d"
+    then show ?thesis by auto
+  qed
+qed auto
+
+end
+
+lemma \<rho>\<^sub>K_correct_qsat:
+  assumes \<phi>: "dsupported \<phi>" "e \<notin> preds \<phi>" "\<And>c. K c \<notin> preds \<phi>"
+    and K: "inj K" "\<And>c. K c \<noteq> e"
+    and \<sigma>: "\<And>i. finite (\<Gamma> \<sigma> i)" "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+      "\<And>i r as c. (r, as) \<in> \<Gamma> \<sigma> i \<Longrightarrow> r \<noteq> K c"
+  shows "qsat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
+     \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+proof -
+  have fin: "finite (\<Gamma> (kprime K \<phi> \<sigma>) i)" for i
+    using \<sigma>(1) finite_eq_consts by simp
+  have fresh: "(e, []) \<notin> \<Gamma> (kprime K \<phi> \<sigma>) i" for i
+    using \<sigma>(2) K(2) by auto
+  interpret efree e "kprime K \<phi> \<sigma>" using fin fresh by unfold_locales
+  have K1: "(K c, [c]) \<in> \<Gamma> (kprime K \<phi> \<sigma>) 0" if "c \<in> eq_consts \<phi>" for c
+    using that by auto
+  have K2: "as = [c]"
+    if "c \<in> eq_consts \<phi>" "(r, as) \<in> \<Gamma> (kprime K \<phi> \<sigma>) j" "r = K c" for j r as c
+    using that \<sigma>(3) K(1) by (auto dest: injD)
+  have "qsat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
+      = qsat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho> e \<phi>)"
+    by (rule qsat_\<rho>\<^sub>K[OF K1 K2 K(2) \<phi>(1) subset_refl])
+  also have "\<dots> = Formula.sat (kprime K \<phi> \<sigma>) Map.empty v i \<phi>"
+    by (rule \<rho>_correct[OF dsupported_supported[OF \<phi>(1)] \<phi>(2)])
+  also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
+    using \<phi>(3) dsupported_supported[OF \<phi>(1)] by (intro sat_kprime) auto
+  finally show ?thesis .
+qed
+
+text \<open>
+  Correctness for the documented semantics.  Only freshness of the auxiliary predicate
+  names is assumed; nothing about the values in the trace.
+\<close>
+
+theorem \<rho>\<^sub>K_correct_ksat:
+  assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "\<And>c. K c \<notin> preds \<phi>"
+    and "inj K" "\<And>c. K c \<noteq> e"
+    and "\<And>i. finite (\<Gamma> \<sigma> i)" "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+      "\<And>i r as c. (r, as) \<in> \<Gamma> \<sigma> i \<Longrightarrow> r \<noteq> K c"
+  shows "ksat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
+     \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using ksat_qsat[OF has_eq_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
+
+text \<open>
+  The same translation is correct for the implemented semantics, without priming any
+  values: it emits no relation, so dsat cannot differ from qsat on its output either.
+\<close>
+
+theorem \<rho>\<^sub>K_correct_dsat:
+  assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "\<And>c. K c \<notin> preds \<phi>"
+    and "inj K" "\<And>c. K c \<noteq> e"
+    and "\<And>i. finite (\<Gamma> \<sigma> i)" "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+      "\<And>i r as c. (r, as) \<in> \<Gamma> \<sigma> i \<Longrightarrow> r \<noteq> K c"
+  shows "dsat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
+     \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using dsat_qsat_noeq[OF has_eq_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
 
 end
