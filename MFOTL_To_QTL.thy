@@ -41,7 +41,12 @@ text \<open>
   well as a domain quantifier.  Under that semantics the translation of the appendix is
   unsound even with negation repaired (theorems rho_unsound_Eq_Const and
   rho_unsound_Eq_Var), and a corrected translation rho_D is given and proved correct
-  (rho_D_correct, rho_D_correct_primed).
+  (rho_D_correct, rho_D_correct_primed).  Correctness needs the constants of the policy
+  to be primed; letting the trace conversion do the priming discharges that premise, so
+  that the final theorem rho_D_correct_prime has no side condition on the trace beyond
+  the freshness of the two auxiliary predicate names.  The section closes by refuting an
+  alternative reading of DejaVu, in which equality would be standard and quantifiers
+  seen-bounded whenever an equality occurs below them (dsat_neq_ksat).
 
   The main results are:
   rho_correct (Theorem 1 for the corrected translation, with the definitions of the
@@ -52,9 +57,8 @@ text \<open>
   (the encoded traces are restricted traces), dec_gamma (the encoding is lossless:
   the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
   (the counterexample refuting Theorem 1 as stated).  For DejaVu's own semantics:
-  rho_D_correct_primed, which is Theorem 1 for the corrected translation rho_D,
-  DejaVu's semantics dsat, and a trace whose first database primes the constants of
-  the policy.
+  rho_D_correct_prime, which is Theorem 1 for the corrected translation rho_D,
+  DejaVu's semantics dsat, and a primed trace conversion.
 \<close>
 
 subsection \<open>QTL traces\<close>
@@ -1288,5 +1292,135 @@ corollary (in efree) \<rho>\<^sub>D_correct_primed:
   assumes "dsupported \<phi>" "e \<notin> preds \<phi>" "eq_consts \<phi> \<subseteq> db_vals (\<Gamma> \<sigma> 0)"
   shows "dsat (\<gamma> e \<sigma>) Map.empty v (\<iota> \<sigma> i) (\<rho>\<^sub>D e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
   using \<rho>\<^sub>D_correct[OF assms(1,2)] assms(3) db_vals_known by blast
+
+subsubsection \<open>An alternative reading of DejaVu's semantics, and why it is not the one\<close>
+
+text \<open>
+  One could read DejaVu differently: equality is standard, and a quantifier turns into
+  the seen-bounded one as soon as an equality occurs below it.  ksat below formalizes
+  that reading.  It is not equivalent to dsat, and it is not what DejaVu does.
+
+  In DejaVu a variable ranges over the bit patterns of the values enumerated for it,
+  plus one reserved pattern standing for everything not enumerated.  Negation is the
+  plain complement of the BDD (Ast.scala: "now(i).not()") and existential quantification
+  the plain abstraction over all patterns ("now(i).exist(quantvar)"), so the reserved
+  pattern survives both.  What it does not survive is a relation, since relation BDDs
+  are built from enumerated values only.  Under the alternative reading a quantifier
+  would be restricted to the enumerated values, and the reserved pattern would never
+  contribute at all.
+
+  DejaVu's own regression suite decides between the two.  Test16 runs the same log
+  against "Forall x . Exists y . (x < y & P a(x,y))" and its lower-case variant
+  "forall x . exists y . (x < y & P a(x,y))".  The expected verdicts are all seven
+  events for the upper-case specification and events 2 to 6 for the lower-case one.
+  The upper-case property is violated everywhere precisely because the reserved pattern
+  for x satisfies no relation, so the body is false for it and the Forall fails at every
+  position -- exactly what dsat predicts, and not what the alternative reading predicts,
+  which would make the two specifications agree.
+\<close>
+
+fun has_eq :: "qformula \<Rightarrow> bool" where
+  "has_eq QTT = False"
+| "has_eq (QEq t1 t2) = True"
+| "has_eq (QPred p ts) = False"
+| "has_eq (QNeg \<phi>) = has_eq \<phi>"
+| "has_eq (QAnd \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
+| "has_eq (QExists \<phi>) = has_eq \<phi>"
+| "has_eq (QExistsS \<phi>) = has_eq \<phi>"
+| "has_eq (QPrev \<phi>) = has_eq \<phi>"
+| "has_eq (QSince \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
+| "has_eq (QLet p n \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
+
+fun ksat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
+    event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool" where
+  "ksat \<sigma> V v i QTT = True"
+| "ksat \<sigma> V v i (QEq t1 t2) = (Formula.eval_trm v t1 = Formula.eval_trm v t2)"
+| "ksat \<sigma> V v i (QPred p ts) = (case V p of
+       None \<Rightarrow> \<Gamma>\<^sub>Q \<sigma> i = (p, map (Formula.eval_trm v) ts)
+     | Some X \<Rightarrow> map (Formula.eval_trm v) ts \<in> X i)"
+| "ksat \<sigma> V v i (QNeg \<phi>) = (\<not> ksat \<sigma> V v i \<phi>)"
+| "ksat \<sigma> V v i (QAnd \<phi> \<psi>) = (ksat \<sigma> V v i \<phi> \<and> ksat \<sigma> V v i \<psi>)"
+| "ksat \<sigma> V v i (QExists \<phi>) =
+    (if has_eq \<phi> then \<exists>z \<in> known \<sigma> i. ksat \<sigma> V (z # v) i \<phi> else \<exists>z. ksat \<sigma> V (z # v) i \<phi>)"
+| "ksat \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. ksat \<sigma> V (z # v) i \<phi>)"
+| "ksat \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> ksat \<sigma> V v (i - 1) \<phi>)"
+| "ksat \<sigma> V v i (QSince \<phi> \<psi>) = (\<exists>j\<le>i. ksat \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. ksat \<sigma> V v k \<phi>))"
+| "ksat \<sigma> V v i (QLet p n \<phi> \<psi>) =
+    ksat \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> ksat \<sigma> V w i \<phi>})) v i \<psi>"
+
+text \<open>
+  The two disagree on "EXISTS x. x \<noteq> c", which DejaVu evaluates to true (the reserved
+  pattern is not equal to c) and the alternative reading to false.
+\<close>
+
+theorem dsat_neq_ksat:
+  fixes c :: event_data
+  defines "\<psi> \<equiv> QExists (QNeg (QEq (Formula.Var 0) (Formula.Const c)))"
+  shows "dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>"
+    and "\<not> ksat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>"
+  by (simp_all add: \<psi>_def)
+
+subsubsection \<open>Priming the trace removes the side condition\<close>
+
+text \<open>
+  The premise on the constants is discharged once and for all by letting the trace
+  converter add a priming event: a single event, with a fresh predicate name and all
+  constants of the policy as its arguments.  We add it to every database, which is the
+  simplest thing to formalize; adding it to the first one only works just as well, that
+  being exactly the premise of rho_D_correct_primed.
+\<close>
+
+lemma finite_consts_trm[simp]: "finite (consts_trm t)"
+  by (cases t) auto
+
+lemma finite_eq_consts: "finite (eq_consts \<phi>)"
+  by (induct \<phi>) auto
+
+definition prime_args :: "Formula.formula \<Rightarrow> event_data list" where
+  "prime_args \<phi> = (SOME xs. set xs = eq_consts \<phi>)"
+
+lemma set_prime_args[simp]: "set (prime_args \<phi>) = eq_consts \<phi>"
+  unfolding prime_args_def by (rule someI_ex[OF finite_list[OF finite_eq_consts]])
+
+definition prime_ev :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> Formula.event" where
+  "prime_ev k \<phi> = (k, prime_args \<phi>)"
+
+definition prime :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> Formula.trace \<Rightarrow> Formula.trace" where
+  "prime k \<phi> \<sigma> = map_\<Gamma> (insert (prime_ev k \<phi>)) \<sigma>"
+
+lemma \<Gamma>_prime[simp]: "\<Gamma> (prime k \<phi> \<sigma>) i = insert (prime_ev k \<phi>) (\<Gamma> \<sigma> i)"
+  by (simp add: prime_def)
+
+lemma \<tau>_prime[simp]: "\<tau> (prime k \<phi> \<sigma>) i = \<tau> \<sigma> i"
+  by (simp add: prime_def)
+
+text \<open>The priming event is invisible to the policy, its predicate name being fresh.\<close>
+
+lemma sat_prime:
+  "k \<notin> preds \<phi> \<Longrightarrow> supported \<phi> \<Longrightarrow>
+    Formula.sat (prime k \<psi> \<sigma>) V v i \<phi> = Formula.sat \<sigma> V v i \<phi>"
+  by (induct \<phi> arbitrary: v i) (auto simp: prime_ev_def split: nat.split option.split)
+
+theorem \<rho>\<^sub>D_correct_prime:
+  assumes \<phi>: "dsupported \<phi>" "e \<notin> preds \<phi>" and k: "k \<notin> preds \<phi>" "k \<noteq> e"
+    and \<sigma>: "\<And>i. finite (\<Gamma> \<sigma> i)" "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+  shows "dsat (\<gamma> e (prime k \<phi> \<sigma>)) Map.empty v (\<iota> (prime k \<phi> \<sigma>) i) (\<rho>\<^sub>D e \<phi>)
+     \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+proof -
+  have fin: "finite (\<Gamma> (prime k \<phi> \<sigma>) i)" for i
+    using \<sigma>(1) by simp
+  have fresh: "(e, []) \<notin> \<Gamma> (prime k \<phi> \<sigma>) i" for i
+    using \<sigma>(2) k(2) by (simp add: prime_ev_def)
+  interpret efree e "prime k \<phi> \<sigma>"
+    using fin fresh by unfold_locales
+  have "eq_consts \<phi> \<subseteq> db_vals (\<Gamma> (prime k \<phi> \<sigma>) 0)"
+    by (auto simp: db_vals_def prime_ev_def)
+  from \<rho>\<^sub>D_correct_primed[OF \<phi>(1,2) this]
+  have "dsat (\<gamma> e (prime k \<phi> \<sigma>)) Map.empty v (\<iota> (prime k \<phi> \<sigma>) i) (\<rho>\<^sub>D e \<phi>)
+      = Formula.sat (prime k \<phi> \<sigma>) Map.empty v i \<phi>" .
+  also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
+    using k(1) dsupported_supported[OF \<phi>(1)] by (rule sat_prime)
+  finally show ?thesis .
+qed
 
 end
