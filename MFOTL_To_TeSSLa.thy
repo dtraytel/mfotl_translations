@@ -39,8 +39,8 @@ text \<open>
   equal free variables, existential quantification, and the metric past operators
   Prev and Since (with a possibly negated left-hand side whose variables are covered
   by the right-hand side).  The bounded-future root operators of the compiler's
-  phase 2 (Next, Eventually, Until at the root, with late, tagged verdicts) are not
-  covered here.
+  phase 2 (Next, Eventually, Until at the root, with late, tagged verdicts) are
+  covered in the final section, on the infinite traces of the AFP formalization.
 
   The main results are tsl_correct -- the stream of a safe subformula holds, at every
   time-point, exactly the encodings of its satisfying assignments -- and
@@ -652,6 +652,48 @@ fun tsafe :: "Formula.formula \<Rightarrow> bool" where
      tsafe \<psi>)"
 | "tsafe _ = False"
 
+lemma exists_project:
+  "(\<lambda>w x. w (Suc x)) ` {ttuple (Formula.fv \<phi>) v | v. Formula.sat \<sigma> Map.empty v i \<phi>}
+   = {ttuple (Formula.fv (Formula.Exists \<phi>)) v | v. Formula.sat \<sigma> Map.empty v i (Formula.Exists \<phi>)}"
+proof -
+  have fvE: "Formula.fvi (Suc 0) \<phi> = {x. Suc x \<in> Formula.fv \<phi>}"
+    by (auto simp: fvi_Suc)
+  show ?thesis
+  proof (intro set_eqI iffI)
+    fix w' assume "w' \<in> (\<lambda>w x. w (Suc x)) ` {ttuple (Formula.fv \<phi>) v | v. Formula.sat \<sigma> Map.empty v i \<phi>}"
+    then obtain v where v: "w' = (\<lambda>x. ttuple (Formula.fv \<phi>) v (Suc x))"
+      and sat: "Formula.sat \<sigma> Map.empty v i \<phi>" by auto
+    have dw: "dom w' = Formula.fv (Formula.Exists \<phi>)"
+      by (auto simp: v fvE ttuple_def split: if_splits)
+    obtain u where u: "w' = ttuple (Formula.fv (Formula.Exists \<phi>)) u"
+      using ttuple_surj[OF dw] by auto
+    have "Formula.sat \<sigma> Map.empty (v ! 0 # u) i \<phi>"
+    proof (rule iffD1[OF Formula.sat_fv_cong sat, rule_format])
+      fix x assume x: "x \<in> Formula.fv \<phi>"
+      show "v ! x = (v ! 0 # u) ! x"
+      proof (cases x)
+        case (Suc y)
+        then have yfv: "y \<in> Formula.fv (Formula.Exists \<phi>)" using x by (auto simp: fvE)
+        then have "u ! y = v ! Suc y"
+          using u v ttuple_apply[OF yfv, of u]
+          by (auto simp: fun_eq_iff ttuple_def fvE split: if_splits)
+        then show ?thesis using Suc by simp
+      qed simp
+    qed
+    then have "Formula.sat \<sigma> Map.empty u i (Formula.Exists \<phi>)" by auto
+    then show "w' \<in> {ttuple (Formula.fv (Formula.Exists \<phi>)) v | v. Formula.sat \<sigma> Map.empty v i (Formula.Exists \<phi>)}"
+      using u by auto
+  next
+    fix w' assume "w' \<in> {ttuple (Formula.fv (Formula.Exists \<phi>)) v | v. Formula.sat \<sigma> Map.empty v i (Formula.Exists \<phi>)}"
+    then obtain u z where u: "w' = ttuple (Formula.fv (Formula.Exists \<phi>)) u"
+      and sat: "Formula.sat \<sigma> Map.empty (z # u) i \<phi>" by auto
+    have "w' = (\<lambda>x. ttuple (Formula.fv \<phi>) (z # u) (Suc x))"
+      by (auto simp: u fun_eq_iff ttuple_def fvE split: if_splits)
+    then show "w' \<in> (\<lambda>w x. w (Suc x)) ` {ttuple (Formula.fv \<phi>) v | v. Formula.sat \<sigma> Map.empty v i \<phi>}"
+      using sat by (auto intro!: image_eqI[of _ _ "ttuple (Formula.fv \<phi>) (z # u)"])
+  qed
+qed
+
 subsection \<open>Correctness\<close>
 
 theorem tsl_correct:
@@ -869,43 +911,7 @@ proof (induct "size \<phi>" arbitrary: \<phi> i rule: less_induct)
     have s: "tsafe \<phi>'" using safe by (simp add: Exists)
     have IH: "tsl \<sigma> \<phi>' i = {ttuple (Formula.fv \<phi>') v | v. Formula.sat \<sigma> Map.empty v i \<phi>'}"
       using less.hyps[of \<phi>' i] s by (simp add: Exists)
-    have fvE: "Formula.fv \<phi> = {x. Suc x \<in> Formula.fv \<phi>'}"
-      by (auto simp: Exists fvi_Suc)
-    show ?thesis
-    proof (intro set_eqI iffI)
-      fix w' assume "w' \<in> tsl \<sigma> \<phi> i"
-      then obtain v where v: "w' = (\<lambda>x. ttuple (Formula.fv \<phi>') v (Suc x))"
-        and sat: "Formula.sat \<sigma> Map.empty v i \<phi>'"
-        using IH by (auto simp: Exists)
-      have dw: "dom w' = Formula.fv \<phi>"
-        by (auto simp: v fvE ttuple_def split: if_splits)
-      obtain u where u: "w' = ttuple (Formula.fv \<phi>) u"
-        using ttuple_surj[OF dw] by auto
-      have "Formula.sat \<sigma> Map.empty (v ! 0 # u) i \<phi>'"
-      proof (rule iffD1[OF Formula.sat_fv_cong sat, rule_format])
-        fix x assume x: "x \<in> Formula.fv \<phi>'"
-        show "v ! x = (v ! 0 # u) ! x"
-        proof (cases x)
-          case (Suc y)
-          then have yfv: "y \<in> Formula.fv \<phi>" using x by (auto simp: fvE)
-          then have "u ! y = v ! Suc y"
-            using u v ttuple_apply[OF yfv, of u]
-            by (auto simp: fun_eq_iff ttuple_def fvE split: if_splits)
-          then show ?thesis using Suc by simp
-        qed simp
-      qed
-      then have "Formula.sat \<sigma> Map.empty u i \<phi>" by (auto simp: Exists)
-      then show "w' \<in> {ttuple (Formula.fv \<phi>) u | u. Formula.sat \<sigma> Map.empty u i \<phi>}"
-        using u by auto
-    next
-      fix w' assume "w' \<in> {ttuple (Formula.fv \<phi>) u | u. Formula.sat \<sigma> Map.empty u i \<phi>}"
-      then obtain u z where u: "w' = ttuple (Formula.fv \<phi>) u"
-        and sat: "Formula.sat \<sigma> Map.empty (z # u) i \<phi>'" by (auto simp: Exists)
-      have "w' = (\<lambda>x. ttuple (Formula.fv \<phi>') (z # u) (Suc x))"
-        by (auto simp: u fun_eq_iff ttuple_def fvE split: if_splits)
-      then show "w' \<in> tsl \<sigma> \<phi> i"
-        using IH sat by (auto simp: Exists)
-    qed
+    show ?thesis by (simp add: Exists IH exists_project)
   next
     case (Prev I' \<phi>')
     have s: "tsafe \<phi>'" using safe by (simp add: Prev)
@@ -1040,5 +1046,602 @@ theorem verdict_correct:
   assumes "tsafe \<phi>"
   shows "t_verdict \<sigma> \<phi> i \<longleftrightarrow> (\<exists>v. Formula.sat \<sigma> Map.empty v i \<phi>)"
   by (auto simp: t_verdict_def tsl_correct[OF assms])
+
+
+section \<open>Phase 2: bounded-future operators at the root\<close>
+
+text \<open>
+  The compiler's phase 2 places one bounded-future operator at the root of the
+  policy, optionally below existential quantifiers, over past-only (phase-0/1)
+  operands: compile_next_root, compile_eventually_root and compile_until_root.
+  The verdict for time-point k becomes known only at the later time-point that
+  closes k's window; it is emitted there, tagged with k, on the late-output stream
+  (elements [k] + tuple, re-keyed downstream by the OooVerdicts wrapper).  We model
+  an emitted set as a set of pairs of tag and tuple, and each state machine as a
+  primitive recursion over time-points, exactly as in phase 1.
+
+  The end-of-trace flush (mf_eof, mf_fr_flush) and the gate on upper-unbounded NEXT
+  (_empty_on_empty_db) compensate for finite traces; the traces of the AFP
+  formalization are infinite, every bounded window eventually closes, and neither
+  mechanism has a counterpart here.  The theorems below show that each time-point's
+  verdict relation is emitted exactly once, at its decision point.
+\<close>
+
+subsection \<open>Window closing\<close>
+
+text \<open>
+  An anchor at time-point k stays pending while the current timestamp can still fall
+  inside k's window; it is closed, and its verdict emitted, at the first time-point
+  whose timestamp lies past the window (_closed_cond).
+\<close>
+
+definition t_fclose :: "\<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> bool" where
+  "t_fclose I ts k j \<longleftrightarrow> k \<le> j \<and> \<not> t_within I (ts j) (ts k) \<and>
+     (\<forall>m \<in> {k ..< j}. t_within I (ts m) (ts k))"
+
+lemma t_within_triv[simp]: "n \<le> t \<Longrightarrow> t_within I n t"
+  by (simp add: t_within_def zero_enat_def[symmetric])
+
+lemma t_within_antimono: "n \<le> n' \<Longrightarrow> t_within I n' t \<Longrightarrow> t_within I n t"
+  unfolding t_within_def by (meson diff_le_mono enat_ord_simps(1) order_trans)
+
+lemma mem_t_within: "mem (n - t) I \<Longrightarrow> t_within I n t"
+  by (auto simp: t_within_def)
+
+lemma t_fclose_unique:
+  assumes "t_fclose I ts k j" "t_fclose I ts k j'"
+  shows "j = j'"
+proof -
+  have *: False if a: "t_fclose I ts k j1" "t_fclose I ts k j2" "j1 < j2" for j1 j2
+  proof -
+    have "j1 \<in> {k ..< j2}" using a unfolding t_fclose_def by auto
+    then have "t_within I (ts j1) (ts k)" using a(2) unfolding t_fclose_def by blast
+    then show False using a(1) unfolding t_fclose_def by blast
+  qed
+  show ?thesis
+  proof (cases j j' rule: linorder_cases)
+    case less
+    then show ?thesis using *[OF assms less] by blast
+  next
+    case equal
+    then show ?thesis .
+  next
+    case greater
+    then show ?thesis using *[OF assms(2) assms(1) greater] by blast
+  qed
+qed
+
+lemma t_fclose_ex:
+  assumes "right I \<noteq> \<infinity>"
+  shows "\<exists>j. t_fclose I (\<tau> \<sigma>) k j"
+proof -
+  obtain B where B: "right I = enat B" using assms by (cases "right I") auto
+  obtain j where j: "k \<le> j" "\<tau> \<sigma> k + B + 1 \<le> \<tau> \<sigma> j"
+    using ex_le_\<tau>[of k "\<tau> \<sigma> k + B + 1" \<sigma>] by auto
+  have nw: "\<not> t_within I (\<tau> \<sigma> j) (\<tau> \<sigma> k)"
+    using j(2) by (simp add: t_within_def B)
+  define j0 where "j0 = (LEAST j. \<not> t_within I (\<tau> \<sigma> j) (\<tau> \<sigma> k))"
+  have nw0: "\<not> t_within I (\<tau> \<sigma> j0) (\<tau> \<sigma> k)"
+    using nw unfolding j0_def by (rule LeastI)
+  have all: "t_within I (\<tau> \<sigma> m) (\<tau> \<sigma> k)" if "m < j0" for m
+    using not_less_Least[OF that[unfolded j0_def]] by simp
+  have "k \<le> j0"
+  proof (rule ccontr)
+    assume "\<not> k \<le> j0"
+    then have "\<tau> \<sigma> j0 \<le> \<tau> \<sigma> k" by simp
+    then show False using nw0 by simp
+  qed
+  then show ?thesis using nw0 all by (auto simp: t_fclose_def intro!: exI[of _ j0])
+qed
+
+lemma t_fclose_LEAST:
+  assumes "t_fclose I (\<tau> \<sigma>) k j"
+  shows "(LEAST j. \<not> t_within I (\<tau> \<sigma> j) (\<tau> \<sigma> k)) = j"
+proof (rule Least_equality)
+  show "\<not> t_within I (\<tau> \<sigma> j) (\<tau> \<sigma> k)" using assms by (simp add: t_fclose_def)
+next
+  fix y assume y: "\<not> t_within I (\<tau> \<sigma> y) (\<tau> \<sigma> k)"
+  show "j \<le> y"
+  proof (rule ccontr)
+    assume "\<not> j \<le> y"
+    then have yj: "y < j" by simp
+    have "t_within I (\<tau> \<sigma> y) (\<tau> \<sigma> k)"
+    proof (cases "k \<le> y")
+      case True
+      then have "y \<in> {k ..< j}" using yj by simp
+      then show ?thesis using assms unfolding t_fclose_def by blast
+    next
+      case False
+      then have "\<tau> \<sigma> y \<le> \<tau> \<sigma> k" by simp
+      then show ?thesis by simp
+    qed
+    with y show False by simp
+  qed
+qed
+
+subsection \<open>The three root machines\<close>
+
+text \<open>
+  compile_next_root: the verdict for k is emitted at k + 1, guarded by the window
+  check on the two adjacent timestamps.
+\<close>
+
+definition t_next_root :: "\<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow> (nat \<times> tuple) set" where
+  "t_next_root I ts phi j = (case j of 0 \<Rightarrow> {}
+     | Suc i \<Rightarrow> if mem (ts (Suc i) - ts i) I then Pair i ` phi (Suc i) else {})"
+
+text \<open>
+  compile_eventually_root: the state consists of the pending anchors (we store the
+  anchor time-point; the register stores its timestamp, which ts recovers) and the
+  accumulated hits of the still-pending anchors; the step also produces the emitted
+  set, the hits of the anchors whose window closes at this time-point.
+\<close>
+
+definition t_ev_step :: "\<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow>
+    nat set \<times> (nat \<times> tuple) set \<Rightarrow> (nat set \<times> (nat \<times> tuple) set) \<times> (nat \<times> tuple) set" where
+  "t_ev_step I ts phi j PH =
+    (let pp = insert j (fst PH);
+         h1 = snd PH \<union> {(k, w) | k w. k \<in> pp \<and> mem (ts j - ts k) I \<and> w \<in> phi j};
+         cl = {k \<in> pp. \<not> t_within I (ts j) (ts k)}
+     in ((pp - cl, {kw \<in> h1. fst kw \<notin> cl}), {kw \<in> h1. fst kw \<in> cl}))"
+
+fun t_ev_st :: "\<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow>
+    (nat set \<times> (nat \<times> tuple) set) \<times> (nat \<times> tuple) set" where
+  "t_ev_st I ts phi 0 = t_ev_step I ts phi 0 ({}, {})"
+| "t_ev_st I ts phi (Suc j) = t_ev_step I ts phi (Suc j) (fst (t_ev_st I ts phi j))"
+
+definition t_ev_root :: "\<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow> (nat \<times> tuple) set" where
+  "t_ev_root I ts phi j = snd (t_ev_st I ts phi j)"
+
+text \<open>
+  compile_until_root: the additional alive register A holds, for a positive
+  left-hand side, the pairs (k, u) with u in alpha at every time-point in [k, j]
+  and, for a negated one, the killed pairs (k, u) with u in gamma at some
+  time-point in [k, j].  A hit at j for an anchor k < j consults the register of
+  step j - 1, i.e., alpha over [k, j) exactly; k = j is vacuous.
+\<close>
+
+definition t_ut_step :: "bool \<Rightarrow> nat set \<Rightarrow> \<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow>
+    nat \<Rightarrow> nat set \<times> (nat \<times> tuple) set \<times> (nat \<times> tuple) set \<Rightarrow>
+    (nat set \<times> (nat \<times> tuple) set \<times> (nat \<times> tuple) set) \<times> (nat \<times> tuple) set" where
+  "t_ut_step neg X I ts a b j PAH =
+    (let pp = insert j (fst PAH); A = fst (snd PAH);
+         h1 = snd (snd PAH) \<union> {(k, w) | k w. k \<in> pp \<and> mem (ts j - ts k) I \<and> w \<in> b j \<and>
+                 (k = j \<or> ((k, w |` X) \<in> A) \<noteq> neg)};
+         A1 = (if neg then A \<union> {(k, u) | k u. k \<in> pp \<and> u \<in> a j}
+               else {ku \<in> A. snd ku \<in> a j} \<union> Pair j ` a j);
+         cl = {k \<in> pp. \<not> t_within I (ts j) (ts k)}
+     in ((pp - cl, {ku \<in> A1. fst ku \<notin> cl}, {kw \<in> h1. fst kw \<notin> cl}), {kw \<in> h1. fst kw \<in> cl}))"
+
+fun t_ut_st :: "bool \<Rightarrow> nat set \<Rightarrow> \<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow>
+    (nat set \<times> (nat \<times> tuple) set \<times> (nat \<times> tuple) set) \<times> (nat \<times> tuple) set" where
+  "t_ut_st neg X I ts a b 0 = t_ut_step neg X I ts a b 0 ({}, {}, {})"
+| "t_ut_st neg X I ts a b (Suc j) = t_ut_step neg X I ts a b (Suc j) (fst (t_ut_st neg X I ts a b j))"
+
+definition t_ut_root :: "bool \<Rightarrow> nat set \<Rightarrow> \<I> \<Rightarrow> (nat \<Rightarrow> nat) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow>
+    nat \<Rightarrow> (nat \<times> tuple) set" where
+  "t_ut_root neg X I ts a b j = snd (t_ut_st neg X I ts a b j)"
+
+subsection \<open>Correctness of the root machines\<close>
+
+text \<open>
+  The alive register's content, as a predicate: for a positive left-hand side u must
+  be in alpha at every time-point of [k, j], for a negated one at some time-point
+  (a killed tuple).
+\<close>
+
+definition t_areg :: "bool \<Rightarrow> (nat \<Rightarrow> trel) \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> tuple \<Rightarrow> bool" where
+  "t_areg ng aa k j u \<longleftrightarrow> (if ng then \<exists>m \<in> {k..j}. u \<in> aa m else \<forall>m \<in> {k..j}. u \<in> aa m)"
+
+lemma t_areg_self[simp]: "t_areg ng aa j j u \<longleftrightarrow> u \<in> aa j"
+  by (auto simp: t_areg_def)
+
+lemma t_areg_Suc: "k \<le> j \<Longrightarrow> t_areg ng aa k (Suc j) u \<longleftrightarrow>
+    (if ng then t_areg ng aa k j u \<or> u \<in> aa (Suc j) else t_areg ng aa k j u \<and> u \<in> aa (Suc j))"
+  unfolding t_areg_def by (auto simp: atLeastAtMostSuc_conv)
+
+context
+  fixes I :: \<I> and ts :: "nat \<Rightarrow> nat"
+  assumes ts_mono: "\<And>j k. j \<le> k \<Longrightarrow> ts j \<le> ts k"
+begin
+
+private lemma within_Suc: "t_within I (ts (Suc j)) (ts k) \<Longrightarrow> t_within I (ts j) (ts k)"
+  by (meson t_within_antimono ts_mono le_SucI le_refl)
+
+private lemma mem_le_close:
+  assumes "t_fclose I ts k j" "mem (ts m - ts k) I"
+  shows "m \<le> j"
+proof (rule ccontr)
+  assume "\<not> m \<le> j"
+  then have "ts j \<le> ts m" by (intro ts_mono) simp
+  then have "t_within I (ts j) (ts k)"
+    using mem_t_within[OF assms(2)] by (rule t_within_antimono)
+  then show False using assms(1) by (simp add: t_fclose_def)
+qed
+
+private lemma fclose_Suc:
+  "t_fclose I ts k (Suc j) \<longleftrightarrow> k \<le> j \<and> t_within I (ts j) (ts k) \<and> \<not> t_within I (ts (Suc j)) (ts k)"
+proof
+  assume L: "t_fclose I ts k (Suc j)"
+  have ne: "k \<noteq> Suc j" using L unfolding t_fclose_def by auto
+  then have kj: "k \<le> j" using L unfolding t_fclose_def by auto
+  have "j \<in> {k ..< Suc j}" using kj by simp
+  then have "t_within I (ts j) (ts k)" using L unfolding t_fclose_def by blast
+  then show "k \<le> j \<and> t_within I (ts j) (ts k) \<and> \<not> t_within I (ts (Suc j)) (ts k)"
+    using kj L unfolding t_fclose_def by auto
+next
+  assume R: "k \<le> j \<and> t_within I (ts j) (ts k) \<and> \<not> t_within I (ts (Suc j)) (ts k)"
+  have "t_within I (ts m) (ts k)" if "m \<in> {k ..< Suc j}" for m
+  proof -
+    have "ts m \<le> ts j" using that by (intro ts_mono) simp
+    then show ?thesis using R by (blast intro: t_within_antimono)
+  qed
+  then show "t_fclose I ts k (Suc j)" using R by (auto simp: t_fclose_def)
+qed
+
+private lemma fclose_0: "\<not> t_fclose I ts k 0"
+proof
+  assume "t_fclose I ts k 0"
+  then have "k = 0" "\<not> t_within I (ts 0) (ts k)" by (auto simp: t_fclose_def)
+  then show False by simp
+qed
+
+subsubsection \<open>The EVENTUALLY machine\<close>
+
+private lemma ev_pend:
+  "fst (fst (t_ev_st I ts phi j)) = {k. k \<le> j \<and> t_within I (ts j) (ts k)}"
+proof (induct j)
+  case 0
+  show ?case by (auto simp: t_ev_step_def Let_def)
+next
+  case (Suc j)
+  show ?case
+    by (auto simp: t_ev_step_def Let_def Suc le_Suc_eq dest: within_Suc)
+qed
+
+private lemma ev_hits:
+  "snd (fst (t_ev_st I ts phi j)) = {(k, w) | k w. k \<le> j \<and> t_within I (ts j) (ts k) \<and>
+     (\<exists>m \<in> {k..j}. mem (ts m - ts k) I \<and> w \<in> phi m)}"
+proof (induct j)
+  case 0
+  show ?case by (auto simp: t_ev_step_def Let_def)
+next
+  case (Suc j)
+  show ?case
+    by (auto simp: t_ev_step_def Let_def Suc ev_pend le_Suc_eq dest: within_Suc)
+qed
+
+lemma t_ev_root_iff:
+  "(k, w) \<in> t_ev_root I ts phi j \<longleftrightarrow>
+     t_fclose I ts k j \<and> (\<exists>m \<ge> k. mem (ts m - ts k) I \<and> w \<in> phi m)"
+proof (cases j)
+  case 0
+  then show ?thesis
+    using fclose_0 by (auto simp: t_ev_root_def t_ev_step_def Let_def t_within_def)
+next
+  case (Suc i)
+  have B: "(k, w) \<in> t_ev_root I ts phi (Suc i) \<longleftrightarrow>
+     t_fclose I ts k (Suc i) \<and> (\<exists>m \<in> {k..Suc i}. mem (ts m - ts k) I \<and> w \<in> phi m)"
+    unfolding t_ev_root_def t_ev_st.simps t_ev_step_def Let_def snd_conv
+    unfolding ev_pend ev_hits
+    by (auto simp: fclose_Suc le_Suc_eq dest: within_Suc)
+  show ?thesis
+    unfolding Suc B using mem_le_close by (auto simp: atLeastAtMost_iff)
+qed
+
+subsubsection \<open>The UNTIL machine\<close>
+
+private lemma ut_pend:
+  "fst (fst (t_ut_st neg X I ts a b j)) = {k. k \<le> j \<and> t_within I (ts j) (ts k)}"
+proof (induct j)
+  case 0
+  show ?case by (auto simp: t_ut_step_def Let_def)
+next
+  case (Suc j)
+  show ?case
+    by (auto simp: t_ut_step_def Let_def Suc le_Suc_eq dest: within_Suc)
+qed
+
+private lemma ut_alive:
+  "fst (snd (fst (t_ut_st neg X I ts a b j))) =
+     {(k, u) | k u. k \<le> j \<and> t_within I (ts j) (ts k) \<and> t_areg neg a k j u}"
+proof (induct j)
+  case 0
+  show ?case by (auto simp: t_ut_step_def Let_def t_areg_def)
+next
+  case (Suc j)
+  show ?case
+    by (auto simp: t_ut_step_def Let_def Suc ut_pend t_areg_Suc le_Suc_eq
+        split: if_splits intro: within_Suc)
+qed
+
+private lemma check_iff:
+  assumes "k \<le> j" and "t_within I (ts (Suc j)) (ts k)"
+  shows "(((k, u) \<in> {(k', u') | k' u'. k' \<le> j \<and> t_within I (ts j) (ts k') \<and> t_areg neg a k' j u'}) \<noteq> neg)
+    \<longleftrightarrow> (\<forall>l \<in> {k ..< Suc j}. (u \<in> a l) \<noteq> neg)"
+proof -
+  have w: "t_within I (ts j) (ts k)" using assms(2) by (rule within_Suc)
+  show ?thesis using assms(1) w unfolding t_areg_def
+    by (cases neg) (auto simp: atLeastLessThanSuc_atLeastAtMost)
+qed
+
+private lemma ut_hits:
+  "snd (snd (fst (t_ut_st neg X I ts a b j))) =
+     {(k, w) | k w. k \<le> j \<and> t_within I (ts j) (ts k) \<and>
+        (\<exists>m \<in> {k..j}. mem (ts m - ts k) I \<and> w \<in> b m \<and>
+           (\<forall>l \<in> {k ..< m}. ((w |` X) \<in> a l) \<noteq> neg))}"
+proof (induct j)
+  case 0
+  show ?case by (auto simp: t_ut_step_def Let_def)
+next
+  case (Suc j)
+  show ?case
+    unfolding t_ut_st.simps t_ut_step_def Let_def snd_conv fst_conv
+    unfolding Suc ut_pend ut_alive
+    by (auto simp: le_Suc_eq check_iff t_areg_def atLeastLessThanSuc_atLeastAtMost
+        intro: within_Suc dest: within_Suc)
+      (meson atLeastAtMost_iff)+
+qed
+
+lemma t_ut_root_iff:
+  "(k, w) \<in> t_ut_root neg X I ts a b j \<longleftrightarrow>
+     t_fclose I ts k j \<and> (\<exists>m \<ge> k. mem (ts m - ts k) I \<and> w \<in> b m \<and>
+        (\<forall>l \<in> {k ..< m}. ((w |` X) \<in> a l) \<noteq> neg))"
+proof (cases j)
+  case 0
+  then show ?thesis
+    using fclose_0 by (auto simp: t_ut_root_def t_ut_step_def Let_def t_within_def)
+next
+  case (Suc i)
+  have B: "(k, w) \<in> t_ut_root neg X I ts a b (Suc i) \<longleftrightarrow>
+     t_fclose I ts k (Suc i) \<and> (\<exists>m \<in> {k..Suc i}. mem (ts m - ts k) I \<and> w \<in> b m \<and>
+        (\<forall>l \<in> {k ..< m}. ((w |` X) \<in> a l) \<noteq> neg))"
+    unfolding t_ut_root_def t_ut_st.simps t_ut_step_def Let_def snd_conv fst_conv
+    unfolding ut_pend ut_hits ut_alive
+    by (auto simp: fclose_Suc le_Suc_eq check_iff t_areg_def atLeastLessThanSuc_atLeastAtMost
+        intro: within_Suc dest: within_Suc)
+      (meson atLeastAtMost_iff)+
+  show ?thesis
+    unfolding Suc B using mem_le_close by (auto simp: atLeastAtMost_iff)
+qed
+
+end
+
+subsection \<open>The compiled root, per formula\<close>
+
+text \<open>
+  _compile_future_policy: the future operator may sit below existential quantifiers,
+  which project the emitted tuples but keep the tag; the left-hand side of UNTIL may
+  be a guarded negation, handled by the kill variant of the alive register.  The
+  safety check mirrors the compiler: bounded interval, covered left-hand side,
+  past-safe operands.  NEXT needs no boundedness on infinite traces (the gate on
+  upper-unbounded NEXT in the compiler exists only to match MonPoly's virtual empty
+  time-point at the end of a finite log).
+\<close>
+
+fun tsafe_root :: "Formula.formula \<Rightarrow> bool" where
+  "tsafe_root (Formula.Exists \<phi>) = tsafe_root \<phi>"
+| "tsafe_root (Formula.Next I \<phi>) = tsafe \<phi>"
+| "tsafe_root (Formula.Until \<phi> I \<psi>) =
+    (right I \<noteq> \<infinity> \<and> Formula.fv (un_neg \<phi>) \<subseteq> Formula.fv \<psi> \<and>
+     (if is_neg \<phi> \<and> Formula.fv (un_neg \<phi>) \<noteq> {} then tsafe (un_neg \<phi>) else tsafe \<phi>) \<and>
+     tsafe \<psi>)"
+| "tsafe_root _ = False"
+
+fun t_root :: "Formula.trace \<Rightarrow> Formula.formula \<Rightarrow> nat \<Rightarrow> (nat \<times> tuple) set" where
+  "t_root \<sigma> (Formula.Exists \<phi>) j = apsnd (\<lambda>w x. w (Suc x)) ` t_root \<sigma> \<phi> j"
+| "t_root \<sigma> (Formula.Next I \<phi>) j = t_next_root I (\<tau> \<sigma>) (tsl \<sigma> \<phi>) j"
+| "t_root \<sigma> (Formula.Until \<phi> I \<psi>) j =
+    (if is_neg \<phi> \<and> Formula.fv (un_neg \<phi>) \<noteq> {}
+     then t_ut_root True (Formula.fv (un_neg \<phi>)) I (\<tau> \<sigma>) (tsl \<sigma> (un_neg \<phi>)) (tsl \<sigma> \<psi>) j
+     else t_ut_root False (Formula.fv \<phi>) I (\<tau> \<sigma>) (tsl \<sigma> \<phi>) (tsl \<sigma> \<psi>) j)"
+| "t_root \<sigma> _ j = {}"
+
+text \<open>The decision point of time-point k: where k's verdict is emitted.\<close>
+
+fun t_dec :: "Formula.trace \<Rightarrow> Formula.formula \<Rightarrow> nat \<Rightarrow> nat" where
+  "t_dec \<sigma> (Formula.Exists \<phi>) k = t_dec \<sigma> \<phi> k"
+| "t_dec \<sigma> (Formula.Next I \<phi>) k = Suc k"
+| "t_dec \<sigma> (Formula.Until \<phi> I \<psi>) k = (LEAST j. \<not> t_within I (\<tau> \<sigma> j) (\<tau> \<sigma> k))"
+| "t_dec \<sigma> _ k = 0"
+
+theorem t_root_correct:
+  assumes "tsafe_root \<phi>"
+  shows "{w. (k, w) \<in> t_root \<sigma> \<phi> j} =
+     (if j = t_dec \<sigma> \<phi> k then {ttuple (Formula.fv \<phi>) v | v. Formula.sat \<sigma> Map.empty v k \<phi>}
+      else {})"
+  using assms
+proof (induct \<phi> arbitrary: j)
+  case (Exists \<phi>')
+  have IH: "{w. (k, w) \<in> t_root \<sigma> \<phi>' j} =
+      (if j = t_dec \<sigma> \<phi>' k then {ttuple (Formula.fv \<phi>') v | v. Formula.sat \<sigma> Map.empty v k \<phi>'}
+       else {})"
+    using Exists by simp
+  have img: "{w. (k, w) \<in> t_root \<sigma> (Formula.Exists \<phi>') j}
+      = (\<lambda>w x. w (Suc x)) ` {w. (k, w) \<in> t_root \<sigma> \<phi>' j}"
+  proof (intro set_eqI iffI)
+    fix w assume "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Exists \<phi>') j}"
+    then obtain kw' where "kw' \<in> t_root \<sigma> \<phi>' j" "(k, w) = apsnd (\<lambda>w x. w (Suc x)) kw'"
+      by auto
+    then show "w \<in> (\<lambda>w x. w (Suc x)) ` {w. (k, w) \<in> t_root \<sigma> \<phi>' j}"
+      by (cases kw') auto
+  next
+    fix w assume "w \<in> (\<lambda>w x. w (Suc x)) ` {w. (k, w) \<in> t_root \<sigma> \<phi>' j}"
+    then obtain w0 where "(k, w0) \<in> t_root \<sigma> \<phi>' j" "w = (\<lambda>x. w0 (Suc x))" by auto
+    then show "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Exists \<phi>') j}"
+      by (auto intro!: image_eqI[of _ _ "(k, w0)"])
+  qed
+  show ?case
+    unfolding img IH by (simp add: exists_project)
+next
+  case (Next I' \<phi>')
+  have T: "\<And>m. tsl \<sigma> \<phi>' m = {ttuple (Formula.fv \<phi>') v | v. Formula.sat \<sigma> Map.empty v m \<phi>'}"
+    by (rule tsl_correct) (use Next.prems in simp)
+  show ?case
+  proof (cases j)
+    case 0
+    then show ?thesis by (simp add: t_next_root_def)
+  next
+    case (Suc i)
+    show ?thesis
+    proof (cases "i = k")
+      case True
+      then show ?thesis using Suc by (auto simp: t_next_root_def T)
+    next
+      case False
+      then show ?thesis using Suc by (auto simp: t_next_root_def)
+    qed
+  qed
+next
+  case (Until \<phi>1 I' \<psi>1)
+  note prems = Until.prems
+  have bnd: "right I' \<noteq> \<infinity>" and sub0: "Formula.fv (un_neg \<phi>1) \<subseteq> Formula.fv \<psi>1"
+    and s2: "tsafe \<psi>1"
+    using prems by (auto split: if_splits)
+  have ts_mono: "\<And>j k. j \<le> k \<Longrightarrow> \<tau> \<sigma> j \<le> \<tau> \<sigma> k" by simp
+  have fvU: "Formula.fv (Formula.Until \<phi>1 I' \<psi>1) = Formula.fv \<psi>1"
+    using sub0 by (auto simp: un_neg_fv)
+  have IH2: "\<And>m. tsl \<sigma> \<psi>1 m = {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v m \<psi>1}"
+    by (rule tsl_correct[OF s2])
+  obtain jc where jc: "t_fclose I' (\<tau> \<sigma>) k jc" using t_fclose_ex[OF bnd] by blast
+  have dec: "t_dec \<sigma> (Formula.Until \<phi>1 I' \<psi>1) k = jc"
+    by (simp add: t_fclose_LEAST[OF jc])
+  have fc_iff: "\<And>j. t_fclose I' (\<tau> \<sigma>) k j \<longleftrightarrow> j = jc"
+    using jc t_fclose_unique by blast
+  show ?case
+  proof (cases "is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {}")
+    case True
+    then obtain \<phi>' where n: "\<phi>1 = Formula.Neg \<phi>'" by (cases \<phi>1) auto
+    have sub: "Formula.fv \<phi>' \<subseteq> Formula.fv \<psi>1" using sub0 by (simp add: n)
+    have s1: "tsafe \<phi>'" using prems True by (auto simp: n split: if_splits)
+    have IH1: "\<And>m. tsl \<sigma> \<phi>' m = {ttuple (Formula.fv \<phi>') v | v. Formula.sat \<sigma> Map.empty v m \<phi>'}"
+      by (rule tsl_correct[OF s1])
+    have rms: "(ttuple (Formula.fv \<psi>1) v |` Formula.fv \<phi>'
+        \<in> {ttuple (Formula.fv \<phi>') u | u. Formula.sat \<sigma> Map.empty u l \<phi>'})
+      = Formula.sat \<sigma> Map.empty v l \<phi>'" for v l
+      by (rule restrict_mem_spec[OF sub]) (rule Formula.sat_fv_cong)
+    have EM: "(k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j \<longleftrightarrow>
+        t_fclose I' (\<tau> \<sigma>) k j \<and> (\<exists>m \<ge> k. mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I' \<and> w \<in> tsl \<sigma> \<psi>1 m \<and>
+          (\<forall>l \<in> {k ..< m}. ((w |` Formula.fv \<phi>') \<in> tsl \<sigma> \<phi>' l) \<noteq> True))" for w j
+      using True by (simp add: n t_ut_root_iff[OF ts_mono])
+    show ?thesis
+    proof (cases "j = jc")
+      case False
+      then show ?thesis using EM fc_iff dec by auto
+    next
+      case jj: True
+      have "{w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j} =
+        {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+      proof (intro set_eqI iffI)
+        fix w assume "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j}"
+        then obtain m where m: "m \<ge> k" "mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I'" "w \<in> tsl \<sigma> \<psi>1 m"
+          and cont: "\<forall>l \<in> {k ..< m}. ((w |` Formula.fv \<phi>') \<in> tsl \<sigma> \<phi>' l) \<noteq> True"
+          using EM by auto
+        from m(3) IH2 obtain v where v: "w = ttuple (Formula.fv \<psi>1) v"
+          and satb: "Formula.sat \<sigma> Map.empty v m \<psi>1" by auto
+        have mem_iff: "(w |` Formula.fv \<phi>' \<in> tsl \<sigma> \<phi>' l) = Formula.sat \<sigma> Map.empty v l \<phi>'" for l
+          unfolding v IH1 by (rule rms)
+        have "Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)"
+          using m(1,2) satb cont by (auto simp: n mem_iff intro!: exI[of _ m])
+        then show "w \<in> {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+          using v by auto
+      next
+        fix w assume "w \<in> {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+        then obtain v where v: "w = ttuple (Formula.fv \<psi>1) v"
+          and sat: "Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)" by auto
+        from sat obtain m where m: "m \<ge> k" "mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I'"
+          "Formula.sat \<sigma> Map.empty v m \<psi>1" "\<forall>l \<in> {k ..< m}. \<not> Formula.sat \<sigma> Map.empty v l \<phi>'"
+          by (auto simp: n)
+        have inb: "w \<in> tsl \<sigma> \<psi>1 m" using IH2 v m(3) by auto
+        have mem_iff: "(w |` Formula.fv \<phi>' \<in> tsl \<sigma> \<phi>' l) = Formula.sat \<sigma> Map.empty v l \<phi>'" for l
+          unfolding v IH1 by (rule rms)
+        show "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j}"
+          unfolding mem_Collect_eq EM
+          using jc jj m(1,2,4) inb by (auto simp: mem_iff intro!: exI[of _ m])
+      qed
+      then show ?thesis using jj dec fvU by simp
+    qed
+  next
+    case False
+    have sub: "Formula.fv \<phi>1 \<subseteq> Formula.fv \<psi>1" using sub0 by (simp add: un_neg_fv)
+    have s1: "tsafe \<phi>1" using prems False by (auto split: if_splits)
+    have IH1: "\<And>m. tsl \<sigma> \<phi>1 m = {ttuple (Formula.fv \<phi>1) v | v. Formula.sat \<sigma> Map.empty v m \<phi>1}"
+      by (rule tsl_correct[OF s1])
+    have rms: "(ttuple (Formula.fv \<psi>1) v |` Formula.fv \<phi>1
+        \<in> {ttuple (Formula.fv \<phi>1) u | u. Formula.sat \<sigma> Map.empty u l \<phi>1})
+      = Formula.sat \<sigma> Map.empty v l \<phi>1" for v l
+      by (rule restrict_mem_spec[OF sub]) (rule Formula.sat_fv_cong)
+    have EM: "(k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j \<longleftrightarrow>
+        t_fclose I' (\<tau> \<sigma>) k j \<and> (\<exists>m \<ge> k. mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I' \<and> w \<in> tsl \<sigma> \<psi>1 m \<and>
+          (\<forall>l \<in> {k ..< m}. ((w |` Formula.fv \<phi>1) \<in> tsl \<sigma> \<phi>1 l) \<noteq> False))" for w j
+      using False by (auto simp: t_ut_root_iff[OF ts_mono])
+    show ?thesis
+    proof (cases "j = jc")
+      case njc: False
+      then show ?thesis using EM fc_iff dec by auto
+    next
+      case jj: True
+      have "{w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j} =
+        {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+      proof (intro set_eqI iffI)
+        fix w assume "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j}"
+        then obtain m where m: "m \<ge> k" "mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I'" "w \<in> tsl \<sigma> \<psi>1 m"
+          and cont: "\<forall>l \<in> {k ..< m}. ((w |` Formula.fv \<phi>1) \<in> tsl \<sigma> \<phi>1 l) \<noteq> False"
+          using EM by auto
+        from m(3) IH2 obtain v where v: "w = ttuple (Formula.fv \<psi>1) v"
+          and satb: "Formula.sat \<sigma> Map.empty v m \<psi>1" by auto
+        have mem_iff: "(w |` Formula.fv \<phi>1 \<in> tsl \<sigma> \<phi>1 l) = Formula.sat \<sigma> Map.empty v l \<phi>1" for l
+          unfolding v IH1 by (rule rms)
+        have "Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)"
+          using m(1,2) satb cont by (auto simp: mem_iff intro!: exI[of _ m])
+        then show "w \<in> {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+          using v by auto
+      next
+        fix w assume "w \<in> {ttuple (Formula.fv \<psi>1) v | v. Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)}"
+        then obtain v where v: "w = ttuple (Formula.fv \<psi>1) v"
+          and sat: "Formula.sat \<sigma> Map.empty v k (Formula.Until \<phi>1 I' \<psi>1)" by auto
+        from sat obtain m where m: "m \<ge> k" "mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I'"
+          "Formula.sat \<sigma> Map.empty v m \<psi>1" "\<forall>l \<in> {k ..< m}. Formula.sat \<sigma> Map.empty v l \<phi>1"
+          by auto
+        have inb: "w \<in> tsl \<sigma> \<psi>1 m" using IH2 v m(3) by auto
+        have mem_iff: "(w |` Formula.fv \<phi>1 \<in> tsl \<sigma> \<phi>1 l) = Formula.sat \<sigma> Map.empty v l \<phi>1" for l
+          unfolding v IH1 by (rule rms)
+        show "w \<in> {w. (k, w) \<in> t_root \<sigma> (Formula.Until \<phi>1 I' \<psi>1) j}"
+          unfolding mem_Collect_eq EM
+          using jc jj m(1,2,4) inb by (auto simp: mem_iff intro!: exI[of _ m])
+      qed
+      then show ?thesis using jj dec fvU by simp
+    qed
+  qed
+qed simp_all
+
+text \<open>
+  On the infinite traces of the AFP formalization, every time-point's verdict
+  relation is emitted, tagged with the time-point, exactly at its decision point.
+\<close>
+
+corollary t_root_verdict:
+  assumes "tsafe_root \<phi>"
+  shows "{w. (k, w) \<in> t_root \<sigma> \<phi> (t_dec \<sigma> \<phi> k)} =
+     {ttuple (Formula.fv \<phi>) v | v. Formula.sat \<sigma> Map.empty v k \<phi>}"
+  using t_root_correct[OF assms] by simp
+
+text \<open>
+  The compiler's EVENTUALLY path (compile_eventually_root) is the register machine
+  without the alive register; in MFOTL, EVENTUALLY phi is TRUE UNTIL phi, so its
+  verdict at k is the projection of phi's satisfying assignments over the window.
+\<close>
+
+theorem ev_root_correct:
+  assumes safe: "tsafe \<phi>"
+  shows "(k, w) \<in> t_ev_root I (\<tau> \<sigma>) (tsl \<sigma> \<phi>) j \<longleftrightarrow>
+    t_fclose I (\<tau> \<sigma>) k j \<and>
+    w \<in> {ttuple (Formula.fv \<phi>) v | v. \<exists>m \<ge> k. mem (\<tau> \<sigma> m - \<tau> \<sigma> k) I \<and>
+       Formula.sat \<sigma> Map.empty v m \<phi>}"
+proof -
+  have ts_mono: "\<And>j k. j \<le> k \<Longrightarrow> \<tau> \<sigma> j \<le> \<tau> \<sigma> k" by simp
+  show ?thesis
+    by (auto simp: t_ev_root_iff[OF ts_mono] tsl_correct[OF safe])
+qed
 
 end
