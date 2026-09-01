@@ -5,13 +5,18 @@ begin
 section \<open>Correctness of the MFOTL to QTL translation\<close>
 
 text \<open>
-  This theory formalizes the translation from past-only, non-metric MFOTL to QTL
-  (the policy language of the DejaVu monitor) given in Appendix A of the
-  MonitoringFace paper, together with its correctness statement (Theorem 1).
+  This theory formalizes the translation from past-only MFOTL to QTL (the policy
+  language of the DejaVu monitor) given in Appendix A of the MonitoringFace paper,
+  together with its correctness statement (Theorem 1), and extends it beyond the
+  appendix' fragment: the supported fragment admits the order relations < and <= as
+  atoms and arbitrary metric intervals on the past operators.  Since QTL has no
+  arithmetic, a metric constraint is translated by letting gamma insert the
+  timestamps and the per-interval thresholds as data into the encoded trace, and
+  binding them with QTL's quantifiers (see the subsection on encoding intervals).
 
   MFOTL is not redefined here: we reuse the syntax (type Formula.formula) and the
   semantics (Formula.sat) of the AFP entry MFODL_Monitor_Optimized, and single out
-  the past-only non-metric fragment with the predicate "supported" below.  QTL, its
+  the past-only fragment with the predicate "supported" below.  QTL, its
   traces, and the restricted traces that the trace encoding produces are defined
   from scratch, following the appendix.  Because this theory compares several readings
   of QTL's equality and quantifiers, satisfaction is defined once, as gsat, parameterized
@@ -67,17 +72,22 @@ text \<open>
 
   The main results are:
   rho_correct (Theorem 1 for the corrected translation, with the definitions of the
-  where operator inlined), T_correct (the same statement for the translation T,
-  which uses QTL's where operator exactly as in the appendix), their variants
-  rho_correct_card and T_correct_card that spell out the position map as
-  i + (SUM j <= i. |D_j|) as in the paper, restricted_gamma
-  (the encoded traces are restricted traces), dec_gamma (the encoding is lossless:
-  the MFOTL trace can be decoded from the encoded QTL trace), and rho_p_not_correct
-  (the counterexample refuting Theorem 1 as stated).  For DejaVu's own semantics:
-  rho_D_correct_prime, which is Theorem 1 for the corrected translation rho_D,
-  DejaVu's implemented semantics dsat, and a primed trace conversion; and
-  rho_K_correct_ksat together with rho_K_correct_dsat, which are Theorem 1 for the
-  translation rho_K under the documented and the implemented semantics alike.
+  where operator inlined, covering metric intervals and order relations),
+  rho_correct_ivl_aux (the same statement for the canonical instantiation of the
+  auxiliary events, assuming only fresh auxiliary names), T_correct (the same
+  statement for the translation T, which uses QTL's where operator exactly as in the
+  appendix), their variants rho_correct_card and T_correct_card that spell out the
+  position map as in the paper, restricted_gamma (the encoded traces are restricted
+  traces), dec_gamma (the encoding is lossless: the MFOTL trace can be decoded from
+  the encoded QTL trace), and rho_p_not_correct (the counterexample refuting
+  Theorem 1 as stated).  For DejaVu's own semantics: rho_D_correct_prime, which is
+  Theorem 1 for the corrected translation rho_D, DejaVu's implemented semantics dsat,
+  and the priming event inserted by gamma; rho_K_correct_ksat together with
+  rho_K_correct_dsat, which are Theorem 1 for the translation rho_K under the
+  documented and the implemented semantics alike; and rho_unsound_Less together with
+  ksat_unsound_Less, which show that an inequality over a variable survives under
+  neither of DejaVu's semantics, so the DejaVu-facing translations stay non-metric
+  and decide inequalities between constants at translation time.
 \<close>
 
 subsection \<open>QTL traces\<close>
@@ -205,6 +215,20 @@ lemma gsat_QOr[simp]:
   "gsat eq rng \<sigma> V v i (QOr \<phi> \<psi>) = (gsat eq rng \<sigma> V v i \<phi> \<or> gsat eq rng \<sigma> V v i \<psi>)"
   by (simp add: QOr_def)
 
+text \<open>Whether a formula contains an atomic relation.\<close>
+
+fun has_rel :: "qformula \<Rightarrow> bool" where
+  "has_rel QTT = False"
+| "has_rel (QRel r t1 t2) = True"
+| "has_rel (QPred p ts) = False"
+| "has_rel (QNeg \<phi>) = has_rel \<phi>"
+| "has_rel (QAnd \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
+| "has_rel (QExists \<phi>) = has_rel \<phi>"
+| "has_rel (QExistsS \<phi>) = has_rel \<phi>"
+| "has_rel (QPrev \<phi>) = has_rel \<phi>"
+| "has_rel (QSince \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
+| "has_rel (QLet p n \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
+
 fun supported :: "Formula.formula \<Rightarrow> bool" where
   "supported (Formula.Pred p ts) = (\<forall>t \<in> set ts. Formula.is_Var t \<or> Formula.is_Const t)"
 | "supported (Formula.Eq t1 t2) =
@@ -217,8 +241,8 @@ fun supported :: "Formula.formula \<Rightarrow> bool" where
 | "supported (Formula.Or \<phi> \<psi>) = (supported \<phi> \<and> supported \<psi>)"
 | "supported (Formula.And \<phi> \<psi>) = (supported \<phi> \<and> supported \<psi>)"
 | "supported (Formula.Exists \<phi>) = supported \<phi>"
-| "supported (Formula.Prev I \<phi>) = (I = all \<and> supported \<phi>)"
-| "supported (Formula.Since \<phi> I \<psi>) = (supported \<phi> \<and> I = all \<and> supported \<psi>)"
+| "supported (Formula.Prev I \<phi>) = supported \<phi>"
+| "supported (Formula.Since \<phi> I \<psi>) = (supported \<phi> \<and> supported \<psi>)"
 | "supported _ = False"
 
 fun preds :: "Formula.formula \<Rightarrow> Formula.name set" where
@@ -785,6 +809,149 @@ qed
 
 end
 
+subsection \<open>Shifting de Bruijn indices\<close>
+
+text \<open>
+  The metric translation below binds auxiliary variables (interval bounds and a
+  timestamp) around the recursive translations, so the free de Bruijn indices of the
+  latter must be shifted past the new binders.
+\<close>
+
+primrec shift_trm :: "nat \<Rightarrow> Formula.trm \<Rightarrow> Formula.trm" where
+  "shift_trm n (Formula.Var x) = Formula.Var (if x < n then x else Suc x)"
+| "shift_trm n (Formula.Const c) = Formula.Const c"
+| "shift_trm n (Formula.Plus t1 t2) = Formula.Plus (shift_trm n t1) (shift_trm n t2)"
+| "shift_trm n (Formula.Minus t1 t2) = Formula.Minus (shift_trm n t1) (shift_trm n t2)"
+| "shift_trm n (Formula.UMinus t) = Formula.UMinus (shift_trm n t)"
+| "shift_trm n (Formula.Mult t1 t2) = Formula.Mult (shift_trm n t1) (shift_trm n t2)"
+| "shift_trm n (Formula.Div t1 t2) = Formula.Div (shift_trm n t1) (shift_trm n t2)"
+| "shift_trm n (Formula.Mod t1 t2) = Formula.Mod (shift_trm n t1) (shift_trm n t2)"
+| "shift_trm n (Formula.F2i t) = Formula.F2i (shift_trm n t)"
+| "shift_trm n (Formula.I2f t) = Formula.I2f (shift_trm n t)"
+
+lemma eval_trm_shift_trm:
+  "Formula.eval_trm (u @ z # w) (shift_trm (length u) t) = Formula.eval_trm (u @ w) t"
+  by (induct t) (auto simp: nth_append nth_Cons')
+
+primrec qshift :: "nat \<Rightarrow> qformula \<Rightarrow> qformula" where
+  "qshift n QTT = QTT"
+| "qshift n (QRel r t1 t2) = QRel r (shift_trm n t1) (shift_trm n t2)"
+| "qshift n (QPred p ts) = QPred p (map (shift_trm n) ts)"
+| "qshift n (QNeg \<phi>) = QNeg (qshift n \<phi>)"
+| "qshift n (QAnd \<phi> \<psi>) = QAnd (qshift n \<phi>) (qshift n \<psi>)"
+| "qshift n (QExists \<phi>) = QExists (qshift (Suc n) \<phi>)"
+| "qshift n (QExistsS \<phi>) = QExistsS (qshift (Suc n) \<phi>)"
+| "qshift n (QPrev \<phi>) = QPrev (qshift n \<phi>)"
+| "qshift n (QSince \<phi> \<psi>) = QSince (qshift n \<phi>) (qshift n \<psi>)"
+| "qshift n (QLet p m \<phi> \<psi>) = QLet p m \<phi> (qshift n \<psi>)"
+
+lemma has_rel_qshift[simp]: "has_rel (qshift n \<psi>) = has_rel \<psi>"
+  by (induct \<psi> arbitrary: n) auto
+
+lemma gsat_qshift:
+  assumes rng: "\<And>m \<psi>. rng (qshift m \<psi>) = rng \<psi>"
+  shows "gsat rel rng \<pi> V (u @ z # w) i (qshift (length u) \<psi>) = gsat rel rng \<pi> V (u @ w) i \<psi>"
+proof (induct \<psi> arbitrary: u i V)
+  case (QRel r t1 t2)
+  then show ?case by (simp add: eval_trm_shift_trm)
+next
+  case (QPred p ts)
+  have *: "map (Formula.eval_trm (u @ z # w)) (map (shift_trm (length u)) ts)
+      = map (Formula.eval_trm (u @ w)) ts"
+    by (simp add: eval_trm_shift_trm)
+  show ?case by (simp only: qshift.simps gsat.simps *)
+next
+  case (QExists \<psi>)
+  have "gsat rel rng \<pi> V (za # (u @ z # w)) i (qshift (Suc (length u)) \<psi>)
+      = gsat rel rng \<pi> V (za # (u @ w)) i \<psi>" for za
+    using QExists.hyps[of V "za # u" i] by simp
+  then show ?case by (simp add: rng)
+next
+  case (QExistsS \<psi>)
+  have "gsat rel rng \<pi> V (za # (u @ z # w)) i (qshift (Suc (length u)) \<psi>)
+      = gsat rel rng \<pi> V (za # (u @ w)) i \<psi>" for za
+    using QExistsS.hyps[of V "za # u" i] by simp
+  then show ?case by simp
+qed simp_all
+
+lemma qsat_qshift0: "qsat \<pi> V (z # v) i (qshift 0 \<psi>) = qsat \<pi> V v i \<psi>"
+  using gsat_qshift[of dom_rng dom_rel \<pi> V "[]" z v i \<psi>] by simp
+
+subsection \<open>Encoding intervals as data\<close>
+
+text \<open>
+  QTL has no arithmetic, so a metric constraint "tau i - tau j in I" cannot be
+  evaluated by the policy alone.  Instead the trace converter computes, at every
+  time-point i and for every interval I of the policy, the two thresholds between
+  which the timestamp of a past time-point j has to lie, and inserts them as data:
+  gamma's auxiliary events carry the timestamp itself (predicate tn) and, per
+  interval, the two thresholds (predicate bn).  The interval is identified by its
+  endpoints, which are part of the event, so a single predicate name serves all
+  intervals; an infinite right endpoint is encoded by a non-numeric marker and its
+  threshold as 0, which is below every timestamp.  All arithmetic happens in the
+  converter, over the integers, so no truncation cases arise.
+\<close>
+
+definition lft_enc :: "\<I> \<Rightarrow> event_data" where
+  "lft_enc I = EInt (of_nat (left I))"
+
+definition rgt_enc :: "\<I> \<Rightarrow> event_data" where
+  "rgt_enc I = (case right I of \<infinity> \<Rightarrow> EString (STR ''inf'') | enat b \<Rightarrow> EInt (of_nat b))"
+
+definition lo_val :: "\<I> \<Rightarrow> nat \<Rightarrow> event_data" where
+  "lo_val I t = EInt (of_nat t - of_nat (left I))"
+
+definition hi_val :: "\<I> \<Rightarrow> nat \<Rightarrow> event_data" where
+  "hi_val I t = (case right I of \<infinity> \<Rightarrow> EInt 0 | enat b \<Rightarrow> EInt (of_nat t - of_nat b))"
+
+definition bnd_enc :: "\<I> \<Rightarrow> nat \<Rightarrow> event_data list" where
+  "bnd_enc I t = [lft_enc I, rgt_enc I, lo_val I t, hi_val I t]"
+
+lemma ivl_eqI: "left I = left I' \<Longrightarrow> right I = right I' \<Longrightarrow> I = I'"
+  by transfer (auto simp: prod_eq_iff)
+
+lemma lft_rgt_enc_inj:
+  assumes "lft_enc I = lft_enc I'" "rgt_enc I = rgt_enc I'"
+  shows "I = I'"
+proof (rule ivl_eqI)
+  show "left I = left I'"
+    using assms(1) by (simp add: lft_enc_def)
+  show "right I = right I'"
+    using assms(2) by (auto simp: rgt_enc_def split: enat.splits)
+qed
+
+lemma bnd_enc_eq_iff: "bnd_enc I t = bnd_enc I' t \<longleftrightarrow> I = I'"
+  by (auto simp: bnd_enc_def dest: lft_rgt_enc_inj)
+
+lemma mem_encoded:
+  assumes "tj \<le> ti"
+  shows "(hi_val I ti \<le> EInt (of_nat tj) \<and> EInt (of_nat tj) \<le> lo_val I ti)
+    \<longleftrightarrow> mem (ti - tj) I"
+proof (cases "right I")
+  case infinity
+  then show ?thesis using assms
+    by (auto simp: hi_val_def lo_val_def le_diff_eq le_diff_conv2 simp flip: of_nat_add)
+next
+  case (enat b)
+  then show ?thesis using assms
+    by (auto simp: hi_val_def lo_val_def le_diff_eq diff_le_eq le_diff_conv le_diff_conv2
+        simp flip: of_nat_add)
+qed
+
+text \<open>The intervals of the metric operators of a formula, other than [0, oo).\<close>
+
+fun ivls :: "Formula.formula \<Rightarrow> \<I> set" where
+  "ivls (Formula.Neg \<phi>) = ivls \<phi>"
+| "ivls (Formula.Or \<phi> \<psi>) = ivls \<phi> \<union> ivls \<psi>"
+| "ivls (Formula.And \<phi> \<psi>) = ivls \<phi> \<union> ivls \<psi>"
+| "ivls (Formula.Exists \<phi>) = ivls \<phi>"
+| "ivls (Formula.Prev I \<phi>) = (if I = all then {} else {I}) \<union> ivls \<phi>"
+| "ivls (Formula.Since \<phi> I \<psi>) = (if I = all then {} else {I}) \<union> ivls \<phi> \<union> ivls \<psi>"
+| "ivls _ = {}"
+
+lemma finite_ivls: "finite (ivls \<phi>)"
+  by (induct \<phi>) auto
+
 subsection \<open>The formula translation\<close>
 
 text \<open>
@@ -795,29 +962,54 @@ text \<open>
 
 abbreviation Ev :: "Formula.name \<Rightarrow> qformula" where "Ev e \<equiv> QPred e []"
 
-fun \<rho> :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
-  "\<rho> e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
-| "\<rho> e (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
-| "\<rho> e (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
-| "\<rho> e (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
-| "\<rho> e (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho> e \<phi>))"
-| "\<rho> e (Formula.Or \<phi> \<psi>) = QOr (\<rho> e \<phi>) (\<rho> e \<psi>)"
-| "\<rho> e (Formula.And \<phi> \<psi>) = QAnd (\<rho> e \<phi>) (\<rho> e \<psi>)"
-| "\<rho> e (Formula.Exists \<phi>) = QExists (\<rho> e \<phi>)"
-| "\<rho> e (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho> e \<phi>)))"
-| "\<rho> e (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho> e \<phi>) (QNeg (Ev e))) (\<rho> e \<psi>))"
-| "\<rho> e _ = undefined"
+abbreviation lookup :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> Formula.trm list \<Rightarrow> qformula" where
+  "lookup e p ts \<equiv> QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+
+text \<open>
+  At a separator position, with the interval thresholds h and l bound to de Bruijn
+  indices 1 and 2, the following formula states that the timestamp of the current
+  block lies between the thresholds.
+\<close>
+
+definition ts_between :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> qformula" where
+  "ts_between e tn = QExists (QAnd (lookup e tn [Formula.Var 0])
+     (QAnd (QLessEq (Formula.Var 1) (Formula.Var 0)) (QLessEq (Formula.Var 0) (Formula.Var 2))))"
+
+fun \<rho> :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho> e tn bn (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
+| "\<rho> e tn bn (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho> e tn bn (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
+| "\<rho> e tn bn (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
+| "\<rho> e tn bn (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho> e tn bn \<phi>))"
+| "\<rho> e tn bn (Formula.Or \<phi> \<psi>) = QOr (\<rho> e tn bn \<phi>) (\<rho> e tn bn \<psi>)"
+| "\<rho> e tn bn (Formula.And \<phi> \<psi>) = QAnd (\<rho> e tn bn \<phi>) (\<rho> e tn bn \<psi>)"
+| "\<rho> e tn bn (Formula.Exists \<phi>) = QExists (\<rho> e tn bn \<phi>)"
+| "\<rho> e tn bn (Formula.Prev I \<phi>) = (if I = all
+     then QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho> e tn bn \<phi>)))
+     else QAnd (Ev e) (QExists (QExists (QAnd
+       (lookup e bn [Formula.Const (lft_enc I), Formula.Const (rgt_enc I),
+          Formula.Var 1, Formula.Var 0])
+       (QPrev (QSince (QNeg (Ev e))
+          (QAnd (qshift 0 (qshift 0 (\<rho> e tn bn \<phi>))) (ts_between e tn))))))))"
+| "\<rho> e tn bn (Formula.Since \<phi> I \<psi>) = (if I = all
+     then QAnd (Ev e) (QSince (QOr (\<rho> e tn bn \<phi>) (QNeg (Ev e))) (\<rho> e tn bn \<psi>))
+     else QAnd (Ev e) (QExists (QExists (QAnd
+       (lookup e bn [Formula.Const (lft_enc I), Formula.Const (rgt_enc I),
+          Formula.Var 1, Formula.Var 0])
+       (QSince (QOr (qshift 0 (qshift 0 (\<rho> e tn bn \<phi>))) (QNeg (Ev e)))
+          (QAnd (qshift 0 (qshift 0 (\<rho> e tn bn \<psi>))) (ts_between e tn)))))))"
+| "\<rho> e tn bn _ = undefined"
 
 lemma qsat_Ev[simp]: "qsat \<pi> Map.empty v k (Ev e) = (\<Gamma>\<^sub>Q \<pi> k = (e, []))"
   by simp
 
-lemma \<rho>_guarded: "supported \<phi> \<Longrightarrow> \<Gamma>\<^sub>Q \<pi> k \<noteq> (e, []) \<Longrightarrow> \<not> qsat \<pi> Map.empty v k (\<rho> e \<phi>)"
+lemma \<rho>_guarded: "supported \<phi> \<Longrightarrow> \<Gamma>\<^sub>Q \<pi> k \<noteq> (e, []) \<Longrightarrow> \<not> qsat \<pi> Map.empty v k (\<rho> e tn bn \<phi>)"
   by (induct \<phi> arbitrary: v) auto
 
 context efree begin
 
 lemma guarded_\<iota>:
-  assumes "supported \<phi>" "qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e \<phi>)"
+  assumes "supported \<phi>" "qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e tn bn \<phi>)"
   shows "\<exists>i'. j = \<iota> A \<sigma> i'"
 proof -
   have "\<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) j = (e, [])"
@@ -825,13 +1017,66 @@ proof -
   then show ?thesis using e_pos_iff by blast
 qed
 
+lemma ts_between_guarded:
+  "qsat (\<gamma> A e \<sigma>) Map.empty v' k (ts_between e tn) \<Longrightarrow> \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) k = (e, [])"
+  by (auto simp: ts_between_def)
+
+lemma qsat_lookup_aux:
+  assumes "p \<in> N"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (lookup e p ts)
+    \<longleftrightarrow> (p, map (Formula.eval_trm v) ts) \<in> set (A i)"
+  using pred_block_aux[OF assms, of i "map (Formula.eval_trm v) ts"] by simp
+
+lemma ts_between_sat:
+  assumes tn: "tn \<in> N"
+    and TS: "\<And>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty (zh # zl # v) (\<iota> A \<sigma> j) (ts_between e tn)
+    \<longleftrightarrow> zh \<le> EInt (of_nat (\<tau> \<sigma> j)) \<and> EInt (of_nat (\<tau> \<sigma> j)) \<le> zl"
+proof -
+  have "qsat (\<gamma> A e \<sigma>) Map.empty (zt # zh # zl # v) (\<iota> A \<sigma> j) (lookup e tn [Formula.Var 0])
+      \<longleftrightarrow> zt = EInt (of_nat (\<tau> \<sigma> j))" for zt
+    using qsat_lookup_aux[OF tn, of "zt # zh # zl # v" j "[Formula.Var 0]"] by (simp add: TS)
+  then show ?thesis by (auto simp: ts_between_def)
+qed
+
+lemma bnd_lookup:
+  assumes bn: "bn \<in> N"
+    and BND: "\<And>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))"
+    and I: "I \<in> IS"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty (zh # zl # v) (\<iota> A \<sigma> i)
+      (lookup e bn [Formula.Const (lft_enc I), Formula.Const (rgt_enc I),
+         Formula.Var 1, Formula.Var 0])
+    \<longleftrightarrow> zl = lo_val I (\<tau> \<sigma> i) \<and> zh = hi_val I (\<tau> \<sigma> i)"
+proof -
+  have "((bn, [lft_enc I, rgt_enc I, zl, zh]) \<in> set (A i))
+      \<longleftrightarrow> (zl = lo_val I (\<tau> \<sigma> i) \<and> zh = hi_val I (\<tau> \<sigma> i))"
+  proof
+    assume "(bn, [lft_enc I, rgt_enc I, zl, zh]) \<in> set (A i)"
+    then obtain I' where "I' \<in> IS" and *: "[lft_enc I, rgt_enc I, zl, zh] = bnd_enc I' (\<tau> \<sigma> i)"
+      using BND by auto
+    then have "I' = I" using lft_rgt_enc_inj[of I I'] by (auto simp: bnd_enc_def)
+    with * show "zl = lo_val I (\<tau> \<sigma> i) \<and> zh = hi_val I (\<tau> \<sigma> i)" by (simp add: bnd_enc_def)
+  next
+    assume "zl = lo_val I (\<tau> \<sigma> i) \<and> zh = hi_val I (\<tau> \<sigma> i)"
+    then show "(bn, [lft_enc I, rgt_enc I, zl, zh]) \<in> set (A i)"
+      using I by (auto simp: BND bnd_enc_def)
+  qed
+  then show ?thesis
+    using qsat_lookup_aux[OF bn, of "zh # zl # v" i
+      "[Formula.Const (lft_enc I), Formula.Const (rgt_enc I), Formula.Var 1, Formula.Var 0]"]
+    by simp
+qed
+
 theorem \<rho>_correct:
-  "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow> \<forall>p \<in> preds \<phi>. p \<notin> N \<Longrightarrow>
-    qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  assumes AUX: "IS = {} \<or> (tn \<in> N \<and> bn \<in> N \<and>
+      (\<forall>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])) \<and>
+      (\<forall>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))))"
+  shows "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow> \<forall>p \<in> preds \<phi>. p \<notin> N \<Longrightarrow> ivls \<phi> \<subseteq> IS \<Longrightarrow>
+    qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
 proof (induct \<phi> arbitrary: v i)
   case (Pred p ts)
   then have ne: "p \<noteq> e" and nN: "p \<notin> N" by auto
-  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e (Formula.Pred p ts)) \<longleftrightarrow>
+  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn (Formula.Pred p ts)) \<longleftrightarrow>
     (0 < \<iota> A \<sigma> i \<and> (\<exists>j \<le> \<iota> A \<sigma> i - 1. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) j = (p, map (Formula.eval_trm v) ts) \<and>
        (\<forall>m \<in> {j <.. \<iota> A \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, []))))"
     by simp
@@ -840,45 +1085,179 @@ proof (induct \<phi> arbitrary: v i)
   finally show ?case by simp
 next
   case (Prev I \<phi>)
-  from Prev.prems have I: "I = all" and sup: "supported \<phi>" and pr: "e \<notin> preds \<phi>"
-    and prN: "\<forall>p \<in> preds \<phi>. p \<notin> N" by auto
-  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e (Formula.Prev I \<phi>)) \<longleftrightarrow>
-    (0 < \<iota> A \<sigma> i \<and> (\<exists>j \<le> \<iota> A \<sigma> i - 1. qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e \<phi>) \<and>
-       (\<forall>m \<in> {j <.. \<iota> A \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, []))))"
-    by simp
-  also have "\<dots> \<longleftrightarrow> (0 < i \<and> qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> (i - 1)) (\<rho> e \<phi>))"
-    by (rule prev_block) (rule guarded_\<iota>[OF sup])
-  also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Prev I \<phi>)"
-    using Prev.hyps[OF sup pr prN] by (simp add: I split: nat.split)
-  finally show ?case .
+  from Prev.prems have sup: "supported \<phi>" and pr: "e \<notin> preds \<phi>"
+    and prN: "\<forall>p \<in> preds \<phi>. p \<notin> N" and prI: "ivls \<phi> \<subseteq> IS" by (auto split: if_splits)
+  show ?case
+  proof (cases "I = all")
+    case True
+    have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn (Formula.Prev I \<phi>)) \<longleftrightarrow>
+      (0 < \<iota> A \<sigma> i \<and> (\<exists>j \<le> \<iota> A \<sigma> i - 1. qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e tn bn \<phi>) \<and>
+         (\<forall>m \<in> {j <.. \<iota> A \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, []))))"
+      using True by simp
+    also have "\<dots> \<longleftrightarrow> (0 < i \<and> qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> (i - 1)) (\<rho> e tn bn \<phi>))"
+      by (rule prev_block) (rule guarded_\<iota>[OF sup])
+    also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Prev I \<phi>)"
+      using Prev.hyps[OF sup pr prN prI] True by (simp split: nat.split)
+    finally show ?thesis .
+  next
+    case False
+    with Prev.prems have Imem: "I \<in> IS" by auto
+    then have "IS \<noteq> {}" by auto
+    with AUX have tn: "tn \<in> N" and bn: "bn \<in> N"
+      and TS: "\<And>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])"
+      and BND: "\<And>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))"
+      by auto
+    let ?lo = "lo_val I (\<tau> \<sigma> i)" and ?hi = "hi_val I (\<tau> \<sigma> i)"
+    let ?body = "QAnd (qshift 0 (qshift 0 (\<rho> e tn bn \<phi>))) (ts_between e tn)"
+    have grd: "\<And>v' j. qsat (\<gamma> A e \<sigma>) Map.empty v' j ?body \<Longrightarrow> \<exists>i'. j = \<iota> A \<sigma> i'"
+      using ts_between_guarded e_pos_iff by fastforce
+    have body: "qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) (\<iota> A \<sigma> j) ?body
+        \<longleftrightarrow> (qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> j) (\<rho> e tn bn \<phi>) \<and> mem (\<tau> \<sigma> i - \<tau> \<sigma> j) I)"
+      if "j \<le> i" for j
+      by (simp add: qsat_qshift0 ts_between_sat[OF tn TS]
+          mem_encoded[OF \<tau>_mono[OF that], of I])
+    have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn (Formula.Prev I \<phi>))
+      \<longleftrightarrow> (\<exists>zl zh. (zl = ?lo \<and> zh = ?hi) \<and>
+          (0 < \<iota> A \<sigma> i \<and> (\<exists>j \<le> \<iota> A \<sigma> i - 1.
+             qsat (\<gamma> A e \<sigma>) Map.empty (zh # zl # v) j ?body \<and>
+             (\<forall>m \<in> {j <.. \<iota> A \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, [])))))"
+      using False bnd_lookup[OF bn BND Imem] by simp
+    also have "\<dots> \<longleftrightarrow> (0 < \<iota> A \<sigma> i \<and> (\<exists>j \<le> \<iota> A \<sigma> i - 1.
+        qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) j ?body \<and>
+        (\<forall>m \<in> {j <.. \<iota> A \<sigma> i - 1}. \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, []))))"
+      by auto
+    also have "\<dots> \<longleftrightarrow> (0 < i \<and> qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) (\<iota> A \<sigma> (i - 1)) ?body)"
+      by (rule prev_block) (rule grd)
+    also have "\<dots> \<longleftrightarrow> (0 < i \<and> qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> (i - 1)) (\<rho> e tn bn \<phi>) \<and>
+        mem (\<tau> \<sigma> i - \<tau> \<sigma> (i - 1)) I)"
+      using body[of "i - 1"] by auto
+    also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Prev I \<phi>)"
+      using Prev.hyps[OF sup pr prN prI] by (auto split: nat.split)
+    finally show ?thesis .
+  qed
 next
   case (Since \<phi> I \<psi>)
-  from Since.prems have I: "I = all" and sup1: "supported \<phi>" and sup2: "supported \<psi>"
+  from Since.prems have sup1: "supported \<phi>" and sup2: "supported \<psi>"
     and pr1: "e \<notin> preds \<phi>" and pr2: "e \<notin> preds \<psi>"
-    and pr1N: "\<forall>p \<in> preds \<phi>. p \<notin> N" and pr2N: "\<forall>p \<in> preds \<psi>. p \<notin> N" by auto
-  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e (Formula.Since \<phi> I \<psi>)) \<longleftrightarrow>
-    (\<exists>j \<le> \<iota> A \<sigma> i. qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e \<psi>) \<and>
-      (\<forall>m \<in> {j <.. \<iota> A \<sigma> i}. qsat (\<gamma> A e \<sigma>) Map.empty v m (\<rho> e \<phi>) \<or> \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, [])))"
-    by simp
-  also have "\<dots> \<longleftrightarrow> (\<exists>i' \<le> i. qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i') (\<rho> e \<psi>) \<and>
-      (\<forall>m' \<in> {i' <.. i}. qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> m') (\<rho> e \<phi>)))"
-    by (rule since_block) (rule guarded_\<iota>[OF sup2])
-  also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Since \<phi> I \<psi>)"
-    using Since.hyps(1)[OF sup1 pr1 pr1N] Since.hyps(2)[OF sup2 pr2 pr2N] by (simp add: I)
-  finally show ?case .
+    and pr1N: "\<forall>p \<in> preds \<phi>. p \<notin> N" and pr2N: "\<forall>p \<in> preds \<psi>. p \<notin> N"
+    and pr1I: "ivls \<phi> \<subseteq> IS" and pr2I: "ivls \<psi> \<subseteq> IS" by (auto split: if_splits)
+  show ?case
+  proof (cases "I = all")
+    case True
+    have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn (Formula.Since \<phi> I \<psi>)) \<longleftrightarrow>
+      (\<exists>j \<le> \<iota> A \<sigma> i. qsat (\<gamma> A e \<sigma>) Map.empty v j (\<rho> e tn bn \<psi>) \<and>
+        (\<forall>m \<in> {j <.. \<iota> A \<sigma> i}. qsat (\<gamma> A e \<sigma>) Map.empty v m (\<rho> e tn bn \<phi>) \<or>
+           \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, [])))"
+      using True by simp
+    also have "\<dots> \<longleftrightarrow> (\<exists>i' \<le> i. qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i') (\<rho> e tn bn \<psi>) \<and>
+        (\<forall>m' \<in> {i' <.. i}. qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> m') (\<rho> e tn bn \<phi>)))"
+      by (rule since_block) (rule guarded_\<iota>[OF sup2])
+    also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Since \<phi> I \<psi>)"
+      using Since.hyps(1)[OF sup1 pr1 pr1N pr1I] Since.hyps(2)[OF sup2 pr2 pr2N pr2I] True
+      by simp
+    finally show ?thesis .
+  next
+    case False
+    with Since.prems have Imem: "I \<in> IS" by auto
+    then have "IS \<noteq> {}" by auto
+    with AUX have tn: "tn \<in> N" and bn: "bn \<in> N"
+      and TS: "\<And>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])"
+      and BND: "\<And>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))"
+      by auto
+    let ?lo = "lo_val I (\<tau> \<sigma> i)" and ?hi = "hi_val I (\<tau> \<sigma> i)"
+    let ?bodyl = "qshift 0 (qshift 0 (\<rho> e tn bn \<phi>))"
+    let ?body = "QAnd (qshift 0 (qshift 0 (\<rho> e tn bn \<psi>))) (ts_between e tn)"
+    have grd: "\<And>v' j. qsat (\<gamma> A e \<sigma>) Map.empty v' j ?body \<Longrightarrow> \<exists>i'. j = \<iota> A \<sigma> i'"
+      using ts_between_guarded e_pos_iff by fastforce
+    have body: "qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) (\<iota> A \<sigma> j) ?body
+        \<longleftrightarrow> (qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> j) (\<rho> e tn bn \<psi>) \<and> mem (\<tau> \<sigma> i - \<tau> \<sigma> j) I)"
+      if "j \<le> i" for j
+      by (simp add: qsat_qshift0 ts_between_sat[OF tn TS]
+          mem_encoded[OF \<tau>_mono[OF that], of I])
+    have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn (Formula.Since \<phi> I \<psi>))
+      \<longleftrightarrow> (\<exists>zl zh. (zl = ?lo \<and> zh = ?hi) \<and>
+          (\<exists>j \<le> \<iota> A \<sigma> i. qsat (\<gamma> A e \<sigma>) Map.empty (zh # zl # v) j ?body \<and>
+            (\<forall>m \<in> {j <.. \<iota> A \<sigma> i}. qsat (\<gamma> A e \<sigma>) Map.empty (zh # zl # v) m ?bodyl \<or>
+               \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, []))))"
+      using False bnd_lookup[OF bn BND Imem] by simp
+    also have "\<dots> \<longleftrightarrow> (\<exists>j \<le> \<iota> A \<sigma> i. qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) j ?body \<and>
+        (\<forall>m \<in> {j <.. \<iota> A \<sigma> i}. qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) m ?bodyl \<or>
+           \<Gamma>\<^sub>Q (\<gamma> A e \<sigma>) m \<noteq> (e, [])))"
+      by auto
+    also have "\<dots> \<longleftrightarrow> (\<exists>i' \<le> i. qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) (\<iota> A \<sigma> i') ?body \<and>
+        (\<forall>m' \<in> {i' <.. i}. qsat (\<gamma> A e \<sigma>) Map.empty (?hi # ?lo # v) (\<iota> A \<sigma> m') ?bodyl))"
+      by (rule since_block) (rule grd)
+    also have "\<dots> \<longleftrightarrow> (\<exists>i' \<le> i. (qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i') (\<rho> e tn bn \<psi>) \<and>
+        mem (\<tau> \<sigma> i - \<tau> \<sigma> i') I) \<and>
+        (\<forall>m' \<in> {i' <.. i}. qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> m') (\<rho> e tn bn \<phi>)))"
+      using body by (auto simp: qsat_qshift0)
+    also have "\<dots> \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i (Formula.Since \<phi> I \<psi>)"
+      using Since.hyps(1)[OF sup1 pr1 pr1N pr1I] Since.hyps(2)[OF sup2 pr2 pr2N pr2I]
+      by auto
+    finally show ?thesis .
+  qed
 qed simp_all
+
+corollary \<rho>_correct_nonmetric:
+  assumes "supported \<phi>" "e \<notin> preds \<phi>" "\<forall>p \<in> preds \<phi>. p \<notin> N" "ivls \<phi> = {}"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+  using \<rho>_correct[of "{}" tn bn \<phi> v i] assms by auto
 
 text \<open>
   Spelling out the position map, this is Theorem 1 as stated in the appendix.
 \<close>
 
 corollary \<rho>_correct_card:
-  "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow> \<forall>p \<in> preds \<phi>. p \<notin> N \<Longrightarrow>
-    qsat (\<gamma> A e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. length (A j) + card (\<Gamma> \<sigma> j))) (\<rho> e \<phi>)
+  assumes AUX: "IS = {} \<or> (tn \<in> N \<and> bn \<in> N \<and>
+      (\<forall>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])) \<and>
+      (\<forall>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))))"
+  shows "supported \<phi> \<Longrightarrow> e \<notin> preds \<phi> \<Longrightarrow> \<forall>p \<in> preds \<phi>. p \<notin> N \<Longrightarrow> ivls \<phi> \<subseteq> IS \<Longrightarrow>
+    qsat (\<gamma> A e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. length (A j) + card (\<Gamma> \<sigma> j))) (\<rho> e tn bn \<phi>)
       \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
-  using \<rho>_correct[of \<phi> v i] by (simp add: \<iota>_card[OF fin, symmetric])
+  using \<rho>_correct[OF AUX, of \<phi> v i] by (simp add: \<iota>_card[OF fin, symmetric])
 
 end
+
+text \<open>
+  The canonical instantiation of gamma's auxiliary events for a metric policy: every
+  block carries the timestamp event and one bounds event per interval of the policy.
+  The resulting correctness statement assumes only that the two auxiliary predicate
+  names are fresh -- for the policy, for the trace's signature, and for each other.
+\<close>
+
+definition ivl_aux :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> \<I> list \<Rightarrow> Formula.trace \<Rightarrow>
+    nat \<Rightarrow> Formula.event list" where
+  "ivl_aux tn bn Is \<sigma> = (\<lambda>i. (tn, [EInt (of_nat (\<tau> \<sigma> i))]) #
+     map (\<lambda>I. (bn, bnd_enc I (\<tau> \<sigma> i))) Is)"
+
+theorem \<rho>_correct_ivl_aux:
+  assumes \<phi>: "supported \<phi>" "e \<notin> preds \<phi>" "tn \<notin> preds \<phi>" "bn \<notin> preds \<phi>"
+    and names: "e \<noteq> tn" "e \<noteq> bn" "tn \<noteq> bn"
+    and \<sigma>: "\<And>i. finite (\<Gamma> \<sigma> i)" "\<And>i. (e, []) \<notin> \<Gamma> \<sigma> i"
+      "\<And>i p w. (p, w) \<in> \<Gamma> \<sigma> i \<Longrightarrow> p \<noteq> tn \<and> p \<noteq> bn"
+    and Is: "set Is = ivls \<phi>" "distinct Is"
+  shows "qsat (\<gamma> (ivl_aux tn bn Is \<sigma>) e \<sigma>) Map.empty v (\<iota> (ivl_aux tn bn Is \<sigma>) \<sigma> i)
+      (\<rho> e tn bn \<phi>)
+    \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+proof -
+  have db: "fst d \<notin> {tn, bn}" if "d \<in> \<Gamma> \<sigma> i" for d i
+    using \<sigma>(3)[of "fst d" "snd d" i] that by auto
+  interpret efree e "{tn, bn}" "ivl_aux tn bn Is \<sigma>" \<sigma>
+    using \<sigma>(1,2) names db
+    by unfold_locales
+      (auto simp: ivl_aux_def distinct_map bnd_enc_eq_iff inj_on_def Is(2))
+  have TS: "((tn, w) \<in> set (ivl_aux tn bn Is \<sigma> j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])" for j w
+    using names(3) by (auto simp: ivl_aux_def)
+  have BND: "((bn, w) \<in> set (ivl_aux tn bn Is \<sigma> j)) = (\<exists>I \<in> ivls \<phi>. w = bnd_enc I (\<tau> \<sigma> j))"
+    for j w
+    using names(3) Is(1) by (auto simp: ivl_aux_def)
+  have AUX: "ivls \<phi> = {} \<or> (tn \<in> {tn, bn} \<and> bn \<in> {tn, bn} \<and>
+      (\<forall>j w. ((tn, w) \<in> set (ivl_aux tn bn Is \<sigma> j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])) \<and>
+      (\<forall>j w. ((bn, w) \<in> set (ivl_aux tn bn Is \<sigma> j)) = (\<exists>I \<in> ivls \<phi>. w = bnd_enc I (\<tau> \<sigma> j))))"
+    using TS BND by auto
+  show ?thesis
+    by (rule \<rho>_correct[OF AUX \<phi>(1,2) _ subset_refl]) (use \<phi>(3,4) in auto)
+qed
 
 subsection \<open>The translation using QTL definitions\<close>
 
@@ -893,21 +1272,33 @@ text \<open>
 definition qbody :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> nat \<Rightarrow> qformula" where
   "qbody e p n = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p (map Formula.Var [0 ..< n]))))"
 
-fun \<rho>\<^sub>P :: "Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
-  "\<rho>\<^sub>P e P (Formula.Pred p ts) = QPred (P p) ts"
-| "\<rho>\<^sub>P e P (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
-| "\<rho>\<^sub>P e P (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
-| "\<rho>\<^sub>P e P (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
-| "\<rho>\<^sub>P e P (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>P e P \<phi>))"
-| "\<rho>\<^sub>P e P (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
-| "\<rho>\<^sub>P e P (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
-| "\<rho>\<^sub>P e P (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>P e P \<phi>)"
-| "\<rho>\<^sub>P e P (Formula.Prev I \<phi>) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>P e P \<phi>)))"
-| "\<rho>\<^sub>P e P (Formula.Since \<phi> I \<psi>) = QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>P e P \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>P e P \<psi>))"
-| "\<rho>\<^sub>P e P _ = undefined"
+fun \<rho>\<^sub>P :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "\<rho>\<^sub>P e tn bn P (Formula.Pred p ts) = QPred (P p) ts"
+| "\<rho>\<^sub>P e tn bn P (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho>\<^sub>P e tn bn P (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
+| "\<rho>\<^sub>P e tn bn P (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
+| "\<rho>\<^sub>P e tn bn P (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>P e tn bn P \<phi>))"
+| "\<rho>\<^sub>P e tn bn P (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>P e tn bn P \<phi>) (\<rho>\<^sub>P e tn bn P \<psi>)"
+| "\<rho>\<^sub>P e tn bn P (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>P e tn bn P \<phi>) (\<rho>\<^sub>P e tn bn P \<psi>)"
+| "\<rho>\<^sub>P e tn bn P (Formula.Exists \<phi>) = QExists (\<rho>\<^sub>P e tn bn P \<phi>)"
+| "\<rho>\<^sub>P e tn bn P (Formula.Prev I \<phi>) = (if I = all
+     then QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (\<rho>\<^sub>P e tn bn P \<phi>)))
+     else QAnd (Ev e) (QExists (QExists (QAnd
+       (lookup e bn [Formula.Const (lft_enc I), Formula.Const (rgt_enc I),
+          Formula.Var 1, Formula.Var 0])
+       (QPrev (QSince (QNeg (Ev e))
+          (QAnd (qshift 0 (qshift 0 (\<rho>\<^sub>P e tn bn P \<phi>))) (ts_between e tn))))))))"
+| "\<rho>\<^sub>P e tn bn P (Formula.Since \<phi> I \<psi>) = (if I = all
+     then QAnd (Ev e) (QSince (QOr (\<rho>\<^sub>P e tn bn P \<phi>) (QNeg (Ev e))) (\<rho>\<^sub>P e tn bn P \<psi>))
+     else QAnd (Ev e) (QExists (QExists (QAnd
+       (lookup e bn [Formula.Const (lft_enc I), Formula.Const (rgt_enc I),
+          Formula.Var 1, Formula.Var 0])
+       (QSince (QOr (qshift 0 (qshift 0 (\<rho>\<^sub>P e tn bn P \<phi>))) (QNeg (Ev e)))
+          (QAnd (qshift 0 (qshift 0 (\<rho>\<^sub>P e tn bn P \<psi>))) (ts_between e tn)))))))"
+| "\<rho>\<^sub>P e tn bn P _ = undefined"
 
-definition T :: "Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> (Formula.name \<times> nat) list \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
-  "T e P sig \<phi> = foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) sig (\<rho>\<^sub>P e P \<phi>)"
+definition T :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> (Formula.name \<times> nat) list \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
+  "T e tn bn P sig \<phi> = foldr (\<lambda>(p, n) \<psi>. QLet (P p) n (qbody e p n) \<psi>) sig (\<rho>\<^sub>P e tn bn P \<phi>)"
 
 fun wf_arity :: "(Formula.name \<rightharpoonup> nat) \<Rightarrow> Formula.formula \<Rightarrow> bool" where
   "wf_arity ar (Formula.Pred p ts) = (ar p = Some (length ts))"
@@ -1003,7 +1394,7 @@ qed
 
 lemma qsat_qbody_Pred:
   "qsat \<pi> Map.empty (map (Formula.eval_trm v) ts) k (qbody e p (length ts))
-     = qsat \<pi> Map.empty v k (\<rho> e (Formula.Pred p ts))"
+     = qsat \<pi> Map.empty v k (\<rho> e tn bn (Formula.Pred p ts))"
 proof -
   let ?w = "map (Formula.eval_trm v) ts"
   have "map (Formula.eval_trm ?w) (map Formula.Var [0 ..< length ts]) = map ((!) ?w) [0 ..< length ?w]"
@@ -1015,40 +1406,70 @@ proof -
 qed
 
 lemma qsat_\<rho>\<^sub>P:
-  assumes P: "inj P" "e \<notin> range P"
+  assumes P: "inj P" "e \<notin> range P" "tn \<notin> range P" "bn \<notin> range P"
   shows "supported \<phi> \<Longrightarrow> (\<forall>p \<in> preds \<phi>. p \<notin> range P) \<Longrightarrow> wf_arity (map_of sig) \<phi> \<Longrightarrow>
-    qsat \<pi> (Vsig \<pi> e P sig) v k (\<rho>\<^sub>P e P \<phi>) = qsat \<pi> Map.empty v k (\<rho> e \<phi>)"
+    qsat \<pi> (Vsig \<pi> e P sig) v k (\<rho>\<^sub>P e tn bn P \<phi>) = qsat \<pi> Map.empty v k (\<rho> e tn bn \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Pred p ts)
   then have "map_of sig p = Some (length ts)" by simp
   then show ?case
     using qsat_qbody_Pred[of \<pi> v ts k e p] by (simp add: Vsig_P_Some[OF P(1)])
+next
+  case (Prev I \<phi>)
+  show ?case
+  proof (cases "I = all")
+    case True
+    with Prev show ?thesis by (simp add: P(2))
+  next
+    case False
+    with Prev show ?thesis
+      by (simp add: P(2,3,4) qsat_qshift0 ts_between_def)
+  qed
+next
+  case (Since \<phi> I \<psi>)
+  show ?case
+  proof (cases "I = all")
+    case True
+    with Since show ?thesis by (simp add: P(2))
+  next
+    case False
+    with Since show ?thesis
+      by (simp add: P(2,3,4) qsat_qshift0 ts_between_def)
+  qed
 qed (simp_all add: P(2))
 
 theorem (in efree) T_correct:
-  assumes P: "inj P" "e \<notin> range P" "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
+  assumes P: "inj P" "e \<notin> range P" "tn \<notin> range P" "bn \<notin> range P"
+    "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
     and \<phi>: "supported \<phi>" "e \<notin> preds \<phi>" "preds \<phi> \<inter> range P = {}" "wf_arity (map_of sig) \<phi>"
-      "\<forall>p \<in> preds \<phi>. p \<notin> N"
-  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (T e P sig \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
+      "\<forall>p \<in> preds \<phi>. p \<notin> N" "ivls \<phi> \<subseteq> IS"
+    and AUX: "IS = {} \<or> (tn \<in> N \<and> bn \<in> N \<and>
+      (\<forall>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])) \<and>
+      (\<forall>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))))"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (T e tn bn P sig \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
 proof -
   have pr: "\<forall>p \<in> preds \<phi>. p \<notin> range P" using \<phi>(3) by auto
-  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (T e P sig \<phi>)
-      = qsat (\<gamma> A e \<sigma>) (Map.empty ++ Vsig (\<gamma> A e \<sigma>) e P sig) v (\<iota> A \<sigma> i) (\<rho>\<^sub>P e P \<phi>)"
-    unfolding T_def by (rule qsat_foldr_QLet[OF P(1,2,3,4)]) simp
-  also have "\<dots> = qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e \<phi>)"
-    using qsat_\<rho>\<^sub>P[OF P(1,2) \<phi>(1) pr \<phi>(4)] by simp
+  have "qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (T e tn bn P sig \<phi>)
+      = qsat (\<gamma> A e \<sigma>) (Map.empty ++ Vsig (\<gamma> A e \<sigma>) e P sig) v (\<iota> A \<sigma> i) (\<rho>\<^sub>P e tn bn P \<phi>)"
+    unfolding T_def by (rule qsat_foldr_QLet[OF P(1,2,5,6)]) simp
+  also have "\<dots> = qsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho> e tn bn \<phi>)"
+    using qsat_\<rho>\<^sub>P[OF P(1,2,3,4) \<phi>(1) pr \<phi>(4)] by simp
   also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
-    by (rule \<rho>_correct[OF \<phi>(1,2,5)])
+    by (rule \<rho>_correct[OF AUX \<phi>(1,2,5,6)])
   finally show ?thesis .
 qed
 
 corollary (in efree) T_correct_card:
-  assumes P: "inj P" "e \<notin> range P" "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
+  assumes P: "inj P" "e \<notin> range P" "tn \<notin> range P" "bn \<notin> range P"
+    "fst ` set sig \<inter> range P = {}" "distinct (map fst sig)"
     and \<phi>: "supported \<phi>" "e \<notin> preds \<phi>" "preds \<phi> \<inter> range P = {}" "wf_arity (map_of sig) \<phi>"
-      "\<forall>p \<in> preds \<phi>. p \<notin> N"
-  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. length (A j) + card (\<Gamma> \<sigma> j))) (T e P sig \<phi>)
+      "\<forall>p \<in> preds \<phi>. p \<notin> N" "ivls \<phi> \<subseteq> IS"
+    and AUX: "IS = {} \<or> (tn \<in> N \<and> bn \<in> N \<and>
+      (\<forall>j w. ((tn, w) \<in> set (A j)) = (w = [EInt (of_nat (\<tau> \<sigma> j))])) \<and>
+      (\<forall>j w. ((bn, w) \<in> set (A j)) = (\<exists>I \<in> IS. w = bnd_enc I (\<tau> \<sigma> j))))"
+  shows "qsat (\<gamma> A e \<sigma>) Map.empty v (i + (\<Sum>j\<le>i. length (A j) + card (\<Gamma> \<sigma> j))) (T e tn bn P sig \<phi>)
       \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
-  using T_correct[OF P \<phi>] by (simp add: \<iota>_card[OF fin, symmetric])
+  using T_correct[OF P \<phi> AUX] by (simp add: \<iota>_card[OF fin, symmetric])
 
 subsection \<open>The appendix' translation of negation is unsound\<close>
 
@@ -1226,7 +1647,7 @@ theorem \<rho>_unsound_Eq_Const:
   defines "\<phi> \<equiv> Formula.Exists (Formula.Eq (Formula.Var 0) (Formula.Const c))"
   shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
     "Formula.sat demo Map.empty [] i \<phi>"
-    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') \<phi>)"
+    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') tn bn \<phi>)"
   by (simp_all add: \<phi>_def)
 
 text \<open>
@@ -1240,7 +1661,7 @@ theorem \<rho>_unsound_Eq_Var:
   defines "\<phi> \<equiv> Formula.Exists (Formula.Exists (Formula.Eq (Formula.Var 0) (Formula.Var 1)))"
   shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
     "Formula.sat demo Map.empty [] i \<phi>"
-    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') \<phi>)"
+    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') tn bn \<phi>)"
   by (simp_all add: \<phi>_def)
 
 text \<open>
@@ -1255,7 +1676,7 @@ theorem \<rho>_unsound_Less:
   defines "\<phi> \<equiv> Formula.Exists (Formula.Less (Formula.Var 0) (Formula.Const (EInt 1)))"
   shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
     "Formula.sat demo Map.empty [] i \<phi>"
-    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') \<phi>)"
+    "\<not> dsat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') tn bn \<phi>)"
   by (auto simp add: \<phi>_def less_event_data_def intro!: exI[of _ "EInt 0"])
 
 text \<open>
@@ -1334,6 +1755,9 @@ fun dsupported :: "Formula.formula \<Rightarrow> bool" where
 lemma dsupported_supported: "dsupported \<phi> \<Longrightarrow> supported \<phi>"
   by (induct \<phi>) auto
 
+lemma dsupported_ivls: "dsupported \<phi> \<Longrightarrow> ivls \<phi> = {}"
+  by (induct \<phi>) auto
+
 text \<open>
   The equalities that dsupported admits are of four shapes; all three translations of
   equality below are justified by this case distinction.
@@ -1379,7 +1803,7 @@ fun \<rho>\<^sub>D :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> 
 text \<open>Under the appendix' QTL semantics the two translations agree.\<close>
 
 lemma qsat_\<rho>\<^sub>D:
-  "dsupported \<phi> \<Longrightarrow> qsat \<pi> V v k (\<rho>\<^sub>D e \<phi>) = qsat \<pi> V v k (\<rho> e \<phi>)"
+  "dsupported \<phi> \<Longrightarrow> qsat \<pi> V v k (\<rho>\<^sub>D e \<phi>) = qsat \<pi> V v k (\<rho> e tn bn \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
   from dsupported_Eq_cases[OF Eq.prems] show ?case by (elim disjE exE) auto
@@ -1427,7 +1851,8 @@ theorem \<rho>\<^sub>D_correct:
     "eq_consts \<phi> \<subseteq> known (\<gamma> A e \<sigma>) (\<iota> A \<sigma> 0)"
   shows "dsat (\<gamma> A e \<sigma>) Map.empty v (\<iota> A \<sigma> i) (\<rho>\<^sub>D e \<phi>) \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
   using dsat_\<rho>\<^sub>D[OF assms(1,4)] qsat_\<rho>\<^sub>D[OF assms(1)]
-    \<rho>_correct[OF dsupported_supported[OF assms(1)] assms(2,3)]
+    \<rho>_correct_nonmetric[OF dsupported_supported[OF assms(1)] assms(2,3)
+      dsupported_ivls[OF assms(1)]]
   by simp
 
 end
@@ -1505,18 +1930,6 @@ text \<open>
   range restriction, rather than priming, to be correct.  We target the implementation.
 \<close>
 
-fun has_rel :: "qformula \<Rightarrow> bool" where
-  "has_rel QTT = False"
-| "has_rel (QRel r t1 t2) = True"
-| "has_rel (QPred p ts) = False"
-| "has_rel (QNeg \<phi>) = has_rel \<phi>"
-| "has_rel (QAnd \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
-| "has_rel (QExists \<phi>) = has_rel \<phi>"
-| "has_rel (QExistsS \<phi>) = has_rel \<phi>"
-| "has_rel (QPrev \<phi>) = has_rel \<phi>"
-| "has_rel (QSince \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
-| "has_rel (QLet p n \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
-
 abbreviation seen_rng :: "qformula \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data set"
   where "seen_rng \<equiv> \<lambda>\<phi> \<pi> i. if has_rel \<phi> then known \<pi> i else UNIV"
 
@@ -1544,7 +1957,7 @@ text \<open>
 theorem ksat_unsound_Less:
   defines "\<phi> \<equiv> Formula.Exists (Formula.Less (Formula.Var 0) (Formula.Const (EInt 1)))"
   shows "Formula.sat demo Map.empty [] i \<phi>"
-    and "\<not> ksat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') \<phi>)"
+    and "\<not> ksat (\<gamma> no_aux (STR ''e'') demo) Map.empty [] (\<iota> no_aux demo i) (\<rho> (STR ''e'') tn bn \<phi>)"
   by (auto simp add: \<phi>_def less_event_data_def intro!: exI[of _ "EInt 0"])
 
 subsubsection \<open>Priming as part of the trace conversion\<close>
@@ -1805,7 +2218,7 @@ lemma qsat_\<rho>\<^sub>K:
     and K2: "\<And>j r as c. c \<in> C \<Longrightarrow> (r, as) \<in> set (A j) \<union> \<Gamma> \<sigma> j \<Longrightarrow> r = K c \<Longrightarrow> as = [c]"
     and K3: "\<And>c. K c \<noteq> e"
   shows "dsupported \<phi> \<Longrightarrow> eq_consts \<phi> \<subseteq> C \<Longrightarrow>
-    qsat (\<gamma> A e \<sigma>) Map.empty v k (\<rho>\<^sub>K e K \<phi>) = qsat (\<gamma> A e \<sigma>) Map.empty v k (\<rho> e \<phi>)"
+    qsat (\<gamma> A e \<sigma>) Map.empty v k (\<rho>\<^sub>K e K \<phi>) = qsat (\<gamma> A e \<sigma>) Map.empty v k (\<rho> e tn bn \<phi>)"
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
   have look: "qsat (\<gamma> A e \<sigma>) Map.empty v k
@@ -1851,10 +2264,11 @@ proof -
     if "c \<in> eq_consts \<phi>" "(r, as) \<in> set (kaux K \<phi> j) \<union> \<Gamma> \<sigma> j" "r = K c" for j r as c
     using that \<sigma>(3) K(1) by (auto simp: set_kaux dest: injD)
   have "qsat (\<gamma> (kaux K \<phi>) e \<sigma>) Map.empty v (\<iota> (kaux K \<phi>) \<sigma> i) (\<rho>\<^sub>K e K \<phi>)
-      = qsat (\<gamma> (kaux K \<phi>) e \<sigma>) Map.empty v (\<iota> (kaux K \<phi>) \<sigma> i) (\<rho> e \<phi>)"
+      = qsat (\<gamma> (kaux K \<phi>) e \<sigma>) Map.empty v (\<iota> (kaux K \<phi>) \<sigma> i) (\<rho> e tn bn \<phi>)"
     by (rule qsat_\<rho>\<^sub>K[OF K1 K2 K(2) \<phi>(1) subset_refl])
   also have "\<dots> = Formula.sat \<sigma> Map.empty v i \<phi>"
-    using \<phi>(3) by (intro \<rho>_correct[OF dsupported_supported[OF \<phi>(1)] \<phi>(2)]) auto
+    using \<phi>(3) dsupported_ivls[OF \<phi>(1)]
+    by (intro \<rho>_correct_nonmetric[OF dsupported_supported[OF \<phi>(1)] \<phi>(2)]) auto
   finally show ?thesis .
 qed
 
