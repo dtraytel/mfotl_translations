@@ -127,9 +127,23 @@ text \<open>
   substitution.
 \<close>
 
+text \<open>
+  QTL's atomic relations: equality and the four order relations of DejaVu's grammar.
+  They are interpreted on event_data via the order of the AFP entry.
+\<close>
+
+datatype qrel = RelEq | RelLess | RelLessEq | RelGreater | RelGreaterEq
+
+primrec rel_of :: "qrel \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool" where
+  "rel_of RelEq = (=)"
+| "rel_of RelLess = (<)"
+| "rel_of RelLessEq = (\<le>)"
+| "rel_of RelGreater = (\<lambda>a b. b < a)"
+| "rel_of RelGreaterEq = (\<lambda>a b. b \<le> a)"
+
 datatype qformula =
     QTT
-  | QEq "Formula.trm" "Formula.trm"
+  | QRel qrel "Formula.trm" "Formula.trm"
   | QPred Formula.name "Formula.trm list"
   | QNeg "qformula"
   | QAnd "qformula" "qformula"
@@ -139,56 +153,65 @@ datatype qformula =
   | QSince "qformula" "qformula"
   | QLet Formula.name nat "qformula" "qformula"
 
-text \<open>
-  The semantics is parameterized by the interpretation of equality and by the range of
-  the domain quantifier.  The three semantics compared in this theory -- the one of the
-  appendix, the one DejaVu implements, and the one its documentation prescribes --
-  differ in exactly these two places and agree on every other clause, and instantiating
-  one definition makes that a fact rather than an observation about four copies.
+abbreviation QEq where "QEq \<equiv> QRel RelEq"
+abbreviation QLess where "QLess \<equiv> QRel RelLess"
+abbreviation QLessEq where "QLessEq \<equiv> QRel RelLessEq"
 
-  qsat is the semantics of the appendix: equality is the equality of the domain, and
+text \<open>
+  The semantics is parameterized by the interpretation of the atomic relations and by
+  the range of the domain quantifier.  The three semantics compared in this theory --
+  the one of the appendix, the one DejaVu implements, and the one its documentation
+  prescribes -- differ in exactly these two places and agree on every other clause, and
+  instantiating one definition makes that a fact rather than an observation about four
+  copies.
+
+  qsat is the semantics of the appendix: the relations are those of the domain, and
   the quantifier ranges over the whole domain.  The seen-bounded quantifier QExistsS is
   the same in all of them.
 \<close>
 
-fun gsat :: "(Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool) \<Rightarrow>
+fun gsat :: "(qrel \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool) \<Rightarrow>
     (qformula \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data set) \<Rightarrow>
     Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
     event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool" where
-  "gsat eq rng \<sigma> V v i QTT = True"
-| "gsat eq rng \<sigma> V v i (QEq t1 t2) = eq \<sigma> i (Formula.eval_trm v t1) (Formula.eval_trm v t2)"
-| "gsat eq rng \<sigma> V v i (QPred p ts) = (case V p of
+  "gsat rel rng \<sigma> V v i QTT = True"
+| "gsat rel rng \<sigma> V v i (QRel r t1 t2) = rel r \<sigma> i (Formula.eval_trm v t1) (Formula.eval_trm v t2)"
+| "gsat rel rng \<sigma> V v i (QPred p ts) = (case V p of
        None \<Rightarrow> \<Gamma>\<^sub>Q \<sigma> i = (p, map (Formula.eval_trm v) ts)
      | Some X \<Rightarrow> map (Formula.eval_trm v) ts \<in> X i)"
-| "gsat eq rng \<sigma> V v i (QNeg \<phi>) = (\<not> gsat eq rng \<sigma> V v i \<phi>)"
-| "gsat eq rng \<sigma> V v i (QAnd \<phi> \<psi>) = (gsat eq rng \<sigma> V v i \<phi> \<and> gsat eq rng \<sigma> V v i \<psi>)"
-| "gsat eq rng \<sigma> V v i (QExists \<phi>) = (\<exists>z \<in> rng \<phi> \<sigma> i. gsat eq rng \<sigma> V (z # v) i \<phi>)"
-| "gsat eq rng \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. gsat eq rng \<sigma> V (z # v) i \<phi>)"
-| "gsat eq rng \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> gsat eq rng \<sigma> V v (i - 1) \<phi>)"
-| "gsat eq rng \<sigma> V v i (QSince \<phi> \<psi>) =
-    (\<exists>j\<le>i. gsat eq rng \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. gsat eq rng \<sigma> V v k \<phi>))"
-| "gsat eq rng \<sigma> V v i (QLet p n \<phi> \<psi>) =
-    gsat eq rng \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> gsat eq rng \<sigma> V w i \<phi>})) v i \<psi>"
+| "gsat rel rng \<sigma> V v i (QNeg \<phi>) = (\<not> gsat rel rng \<sigma> V v i \<phi>)"
+| "gsat rel rng \<sigma> V v i (QAnd \<phi> \<psi>) = (gsat rel rng \<sigma> V v i \<phi> \<and> gsat rel rng \<sigma> V v i \<psi>)"
+| "gsat rel rng \<sigma> V v i (QExists \<phi>) = (\<exists>z \<in> rng \<phi> \<sigma> i. gsat rel rng \<sigma> V (z # v) i \<phi>)"
+| "gsat rel rng \<sigma> V v i (QExistsS \<phi>) = (\<exists>z \<in> known \<sigma> i. gsat rel rng \<sigma> V (z # v) i \<phi>)"
+| "gsat rel rng \<sigma> V v i (QPrev \<phi>) = (0 < i \<and> gsat rel rng \<sigma> V v (i - 1) \<phi>)"
+| "gsat rel rng \<sigma> V v i (QSince \<phi> \<psi>) =
+    (\<exists>j\<le>i. gsat rel rng \<sigma> V v j \<psi> \<and> (\<forall>k \<in> {j <.. i}. gsat rel rng \<sigma> V v k \<phi>))"
+| "gsat rel rng \<sigma> V v i (QLet p n \<phi> \<psi>) =
+    gsat rel rng \<sigma> (V(p \<mapsto> \<lambda>i. {w. length w = n \<and> gsat rel rng \<sigma> V w i \<phi>})) v i \<psi>"
 
-abbreviation dom_eq :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
-  where "dom_eq \<equiv> \<lambda>_ _ a b. a = b"
+abbreviation dom_rel :: "qrel \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
+  where "dom_rel \<equiv> \<lambda>r _ _ a b. rel_of r a b"
 
 abbreviation dom_rng :: "qformula \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data set"
   where "dom_rng \<equiv> \<lambda>_ _ _. UNIV"
 
 abbreviation qsat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
     event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool"
-  where "qsat \<equiv> gsat dom_eq dom_rng"
-
+  where "qsat \<equiv> gsat dom_rel dom_rng"
 definition QOr :: "qformula \<Rightarrow> qformula \<Rightarrow> qformula" where
   "QOr \<phi> \<psi> = QNeg (QAnd (QNeg \<phi>) (QNeg \<psi>))"
 
 lemma gsat_QOr[simp]:
   "gsat eq rng \<sigma> V v i (QOr \<phi> \<psi>) = (gsat eq rng \<sigma> V v i \<phi> \<or> gsat eq rng \<sigma> V v i \<psi>)"
   by (simp add: QOr_def)
+
 fun supported :: "Formula.formula \<Rightarrow> bool" where
   "supported (Formula.Pred p ts) = (\<forall>t \<in> set ts. Formula.is_Var t \<or> Formula.is_Const t)"
 | "supported (Formula.Eq t1 t2) =
+    ((Formula.is_Var t1 \<or> Formula.is_Const t1) \<and> (Formula.is_Var t2 \<or> Formula.is_Const t2))"
+| "supported (Formula.Less t1 t2) =
+    ((Formula.is_Var t1 \<or> Formula.is_Const t1) \<and> (Formula.is_Var t2 \<or> Formula.is_Const t2))"
+| "supported (Formula.LessEq t1 t2) =
     ((Formula.is_Var t1 \<or> Formula.is_Const t1) \<and> (Formula.is_Var t2 \<or> Formula.is_Const t2))"
 | "supported (Formula.Neg \<phi>) = supported \<phi>"
 | "supported (Formula.Or \<phi> \<psi>) = (supported \<phi> \<and> supported \<psi>)"
@@ -702,6 +725,8 @@ abbreviation Ev :: "Formula.name \<Rightarrow> qformula" where "Ev e \<equiv> QP
 fun \<rho> :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
   "\<rho> e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
 | "\<rho> e (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho> e (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
+| "\<rho> e (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
 | "\<rho> e (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho> e \<phi>))"
 | "\<rho> e (Formula.Or \<phi> \<psi>) = QOr (\<rho> e \<phi>) (\<rho> e \<psi>)"
 | "\<rho> e (Formula.And \<phi> \<psi>) = QAnd (\<rho> e \<phi>) (\<rho> e \<psi>)"
@@ -796,6 +821,8 @@ definition qbody :: "Formula.name \<Rightarrow> Formula.name \<Rightarrow> nat \
 fun \<rho>\<^sub>P :: "Formula.name \<Rightarrow> (Formula.name \<Rightarrow> Formula.name) \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
   "\<rho>\<^sub>P e P (Formula.Pred p ts) = QPred (P p) ts"
 | "\<rho>\<^sub>P e P (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho>\<^sub>P e P (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
+| "\<rho>\<^sub>P e P (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
 | "\<rho>\<^sub>P e P (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>P e P \<phi>))"
 | "\<rho>\<^sub>P e P (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
 | "\<rho>\<^sub>P e P (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>P e P \<phi>) (\<rho>\<^sub>P e P \<psi>)"
@@ -959,6 +986,8 @@ text \<open>
 fun \<rho>\<^sub>p :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
   "\<rho>\<^sub>p e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
 | "\<rho>\<^sub>p e (Formula.Eq t1 t2) = QAnd (Ev e) (QEq t1 t2)"
+| "\<rho>\<^sub>p e (Formula.Less t1 t2) = QAnd (Ev e) (QLess t1 t2)"
+| "\<rho>\<^sub>p e (Formula.LessEq t1 t2) = QAnd (Ev e) (QLessEq t1 t2)"
 | "\<rho>\<^sub>p e (Formula.Neg \<phi>) = QNeg (\<rho>\<^sub>p e \<phi>)"
 | "\<rho>\<^sub>p e (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>p e \<phi>) (\<rho>\<^sub>p e \<psi>)"
 | "\<rho>\<^sub>p e (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>p e \<phi>) (\<rho>\<^sub>p e \<psi>)"
@@ -1086,12 +1115,12 @@ text \<open>
   the variables involved (see the discussion of priming below).
 \<close>
 
-abbreviation seen_eq :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
-  where "seen_eq \<equiv> \<lambda>\<pi> i a b. a = b \<and> a \<in> known \<pi> i"
+abbreviation seen_rel :: "qrel \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
+  where "seen_rel \<equiv> \<lambda>r \<pi> i a b. rel_of r a b \<and> a \<in> known \<pi> i \<and> b \<in> known \<pi> i"
 
 abbreviation dsat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
     event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool"
-  where "dsat \<equiv> gsat seen_eq dom_rng"
+  where "dsat \<equiv> gsat seen_rel dom_rng"
 
 lemma (in efree) \<Gamma>\<^sub>Q_cases:
   "\<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k = (e, []) \<or> \<Gamma>\<^sub>Q (\<gamma> e \<sigma>) k \<in> \<Gamma> \<sigma> (bidx \<sigma> k)"
@@ -1138,6 +1167,21 @@ theorem \<rho>_unsound_Eq_Var:
   by (simp_all add: \<phi>_def)
 
 text \<open>
+  Inequalities over a variable fare no better, and this time priming cannot repair
+  them: making the constant c known does not make the values below c known, so
+  "EXISTS x. x < c" fails on every trace that does not happen to contain such a value.
+  The corrected translations below therefore admit only inequalities between constants,
+  which they decide at translation time.
+\<close>
+
+theorem \<rho>_unsound_Less:
+  defines "\<phi> \<equiv> Formula.Exists (Formula.Less (Formula.Var 0) (Formula.Const (EInt 1)))"
+  shows "supported \<phi>" "STR ''e'' \<notin> preds \<phi>"
+    "Formula.sat demo Map.empty [] i \<phi>"
+    "\<not> dsat (\<gamma> (STR ''e'') demo) Map.empty [] (\<iota> demo i) (\<rho> (STR ''e'') \<phi>)"
+  by (auto simp add: \<phi>_def less_event_data_def intro!: exI[of _ "EInt 0"])
+
+text \<open>
   Finally, this is why the translator must emit DejaVu's upper-case quantifiers: the
   seen-bounded ones do not agree with MFOTL's quantifiers.
 \<close>
@@ -1158,6 +1202,9 @@ text \<open>
   decided syntactically are decided: t = t becomes e(), and an equality between two
   distinct constants becomes false.  In particular "x = x" is no longer translated to
   DejaVu's "x = x", which would be false for values that have not been enumerated.
+  Inequalities are admitted only between two constants and are likewise decided at
+  translation time (rho_unsound_Less shows that an inequality over a variable is not
+  translatable, priming or not).
 
   On the trace: the trace converter has to prime the constants of the policy, that is,
   the first database must contain an event carrying every constant that the policy
@@ -1197,6 +1244,8 @@ fun dsupported :: "Formula.formula \<Rightarrow> bool" where
   "dsupported (Formula.Pred p ts) = supported (Formula.Pred p ts)"
 | "dsupported (Formula.Eq t1 t2) =
     (supported (Formula.Eq t1 t2) \<and> (t1 = t2 \<or> \<not> (Formula.is_Var t1 \<and> Formula.is_Var t2)))"
+| "dsupported (Formula.Less t1 t2) = (Formula.is_Const t1 \<and> Formula.is_Const t2)"
+| "dsupported (Formula.LessEq t1 t2) = (Formula.is_Const t1 \<and> Formula.is_Const t2)"
 | "dsupported (Formula.Neg \<phi>) = dsupported \<phi>"
 | "dsupported (Formula.Or \<phi> \<psi>) = (dsupported \<phi> \<and> dsupported \<psi>)"
 | "dsupported (Formula.And \<phi> \<psi>) = (dsupported \<phi> \<and> dsupported \<psi>)"
@@ -1221,6 +1270,16 @@ lemma dsupported_Eq_cases:
     \<or> (\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d)"
   using assms by (cases t1; cases t2) auto
 
+lemma dsupported_Less_cases:
+  assumes "dsupported (Formula.Less t1 t2)"
+  shows "\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d"
+  using assms by (cases t1; cases t2) auto
+
+lemma dsupported_LessEq_cases:
+  assumes "dsupported (Formula.LessEq t1 t2)"
+  shows "\<exists>c d. t1 = Formula.Const c \<and> t2 = Formula.Const d"
+  using assms by (cases t1; cases t2) auto
+
 fun \<rho>\<^sub>D :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> qformula" where
   "\<rho>\<^sub>D e (Formula.Pred p ts) = QAnd (Ev e) (QPrev (QSince (QNeg (Ev e)) (QPred p ts)))"
 | "\<rho>\<^sub>D e (Formula.Eq t1 t2) =
@@ -1228,6 +1287,10 @@ fun \<rho>\<^sub>D :: "Formula.name \<Rightarrow> Formula.formula \<Rightarrow> 
      else if Formula.is_Var t1 then QAnd (Ev e) (QEq t1 t2)
      else if Formula.is_Var t2 then QAnd (Ev e) (QEq t2 t1)
      else QNeg QTT)"
+| "\<rho>\<^sub>D e (Formula.Less (Formula.Const c) (Formula.Const d)) =
+    (if c < d then Ev e else QNeg QTT)"
+| "\<rho>\<^sub>D e (Formula.LessEq (Formula.Const c) (Formula.Const d)) =
+    (if c \<le> d then Ev e else QNeg QTT)"
 | "\<rho>\<^sub>D e (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>D e \<phi>))"
 | "\<rho>\<^sub>D e (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>D e \<phi>) (\<rho>\<^sub>D e \<psi>)"
 | "\<rho>\<^sub>D e (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>D e \<phi>) (\<rho>\<^sub>D e \<psi>)"
@@ -1243,6 +1306,12 @@ lemma qsat_\<rho>\<^sub>D:
 proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
   from dsupported_Eq_cases[OF Eq.prems] show ?case by (elim disjE exE) auto
+next
+  case (Less t1 t2)
+  from dsupported_Less_cases[OF Less.prems] show ?case by (elim exE) auto
+next
+  case (LessEq t1 t2)
+  from dsupported_LessEq_cases[OF LessEq.prems] show ?case by (elim exE) auto
 qed auto
 
 text \<open>
@@ -1268,6 +1337,12 @@ proof (induct \<phi> arbitrary: v k)
   case (Eq t1 t2)
   from dsupported_Eq_cases[OF Eq.prems(1)] show ?case
     using Eq.prems(2) by (elim disjE exE) (auto intro: known_\<iota>0_e_pos)
+next
+  case (Less t1 t2)
+  from dsupported_Less_cases[OF Less.prems(1)] show ?case by (elim exE) auto
+next
+  case (LessEq t1 t2)
+  from dsupported_LessEq_cases[OF LessEq.prems(1)] show ?case by (elim exE) auto
 qed auto
 
 theorem \<rho>\<^sub>D_correct:
@@ -1348,24 +1423,24 @@ text \<open>
   range restriction, rather than priming, to be correct.  We target the implementation.
 \<close>
 
-fun has_eq :: "qformula \<Rightarrow> bool" where
-  "has_eq QTT = False"
-| "has_eq (QEq t1 t2) = True"
-| "has_eq (QPred p ts) = False"
-| "has_eq (QNeg \<phi>) = has_eq \<phi>"
-| "has_eq (QAnd \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
-| "has_eq (QExists \<phi>) = has_eq \<phi>"
-| "has_eq (QExistsS \<phi>) = has_eq \<phi>"
-| "has_eq (QPrev \<phi>) = has_eq \<phi>"
-| "has_eq (QSince \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
-| "has_eq (QLet p n \<phi> \<psi>) = (has_eq \<phi> \<or> has_eq \<psi>)"
+fun has_rel :: "qformula \<Rightarrow> bool" where
+  "has_rel QTT = False"
+| "has_rel (QRel r t1 t2) = True"
+| "has_rel (QPred p ts) = False"
+| "has_rel (QNeg \<phi>) = has_rel \<phi>"
+| "has_rel (QAnd \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
+| "has_rel (QExists \<phi>) = has_rel \<phi>"
+| "has_rel (QExistsS \<phi>) = has_rel \<phi>"
+| "has_rel (QPrev \<phi>) = has_rel \<phi>"
+| "has_rel (QSince \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
+| "has_rel (QLet p n \<phi> \<psi>) = (has_rel \<phi> \<or> has_rel \<psi>)"
 
 abbreviation seen_rng :: "qformula \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data set"
-  where "seen_rng \<equiv> \<lambda>\<phi> \<pi> i. if has_eq \<phi> then known \<pi> i else UNIV"
+  where "seen_rng \<equiv> \<lambda>\<phi> \<pi> i. if has_rel \<phi> then known \<pi> i else UNIV"
 
 abbreviation ksat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
     event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool"
-  where "ksat \<equiv> gsat dom_eq seen_rng"
+  where "ksat \<equiv> gsat dom_rel seen_rng"
 
 text \<open>
   The two disagree on "EXISTS x. x \<noteq> c", which DejaVu evaluates to true (the reserved
@@ -1378,6 +1453,17 @@ theorem dsat_neq_ksat:
   shows "dsat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>"
     and "\<not> ksat (\<gamma> (STR ''e'') demo) Map.empty [] k \<psi>"
   by (simp_all add: \<psi>_def)
+
+text \<open>
+  Under the documented semantics the translated inequality of rho_unsound_Less fails
+  for the other reason: the emitted relation makes the quantifier seen-bounded.
+\<close>
+
+theorem ksat_unsound_Less:
+  defines "\<phi> \<equiv> Formula.Exists (Formula.Less (Formula.Var 0) (Formula.Const (EInt 1)))"
+  shows "Formula.sat demo Map.empty [] i \<phi>"
+    and "\<not> ksat (\<gamma> (STR ''e'') demo) Map.empty [] (\<iota> demo i) (\<rho> (STR ''e'') \<phi>)"
+  by (auto simp add: \<phi>_def less_event_data_def intro!: exI[of _ "EInt 0"])
 
 subsubsection \<open>Priming the trace removes the side condition\<close>
 
@@ -1508,12 +1594,13 @@ text \<open>
 definition pat :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data option" where
   "pat \<pi> k u = (if u \<in> known \<pi> k then Some u else None)"
 
-abbreviation bitwise_eq :: "Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
-  where "bitwise_eq \<equiv> \<lambda>\<pi> i a b. pat \<pi> i a = pat \<pi> i b"
+abbreviation bitwise_rel :: "qrel \<Rightarrow> Formula.event qtrace \<Rightarrow> nat \<Rightarrow> event_data \<Rightarrow> event_data \<Rightarrow> bool"
+  where "bitwise_rel \<equiv> \<lambda>r \<pi> i a b. (case r of RelEq \<Rightarrow> pat \<pi> i a = pat \<pi> i b
+    | _ \<Rightarrow> rel_of r a b \<and> a \<in> known \<pi> i \<and> b \<in> known \<pi> i)"
 
 abbreviation psat :: "Formula.event qtrace \<Rightarrow> (Formula.name \<rightharpoonup> nat \<Rightarrow> event_data list set) \<Rightarrow>
     event_data list \<Rightarrow> nat \<Rightarrow> qformula \<Rightarrow> bool"
-  where "psat \<equiv> gsat bitwise_eq dom_rng"
+  where "psat \<equiv> gsat bitwise_rel dom_rng"
 
 theorem three_readings_of_equality_differ:
   defines "\<psi>\<^sub>1 \<equiv> QExists (QExists (QEq (Formula.Var 0) (Formula.Var 1)))"
@@ -1582,6 +1669,10 @@ fun \<rho>\<^sub>K :: "Formula.name \<Rightarrow> (event_data \<Rightarrow> Form
 | "\<rho>\<^sub>K e K (Formula.Eq (Formula.Const c) (Formula.Var x)) =
      QAnd (Ev e) (QSince QTT (QPred (K c) [Formula.Var x]))"
 | "\<rho>\<^sub>K e K (Formula.Eq t1 t2) = (if t1 = t2 then Ev e else QNeg QTT)"
+| "\<rho>\<^sub>K e K (Formula.Less (Formula.Const c) (Formula.Const d)) =
+    (if c < d then Ev e else QNeg QTT)"
+| "\<rho>\<^sub>K e K (Formula.LessEq (Formula.Const c) (Formula.Const d)) =
+    (if c \<le> d then Ev e else QNeg QTT)"
 | "\<rho>\<^sub>K e K (Formula.Neg \<phi>) = QAnd (Ev e) (QNeg (\<rho>\<^sub>K e K \<phi>))"
 | "\<rho>\<^sub>K e K (Formula.Or \<phi> \<psi>) = QOr (\<rho>\<^sub>K e K \<phi>) (\<rho>\<^sub>K e K \<psi>)"
 | "\<rho>\<^sub>K e K (Formula.And \<phi> \<psi>) = QAnd (\<rho>\<^sub>K e K \<phi>) (\<rho>\<^sub>K e K \<psi>)"
@@ -1593,7 +1684,7 @@ fun \<rho>\<^sub>K :: "Formula.name \<Rightarrow> (event_data \<Rightarrow> Form
 
 text \<open>The translation emits no relation, so no quantifier of its output is bounded.\<close>
 
-lemma has_eq_\<rho>\<^sub>K: "dsupported \<phi> \<Longrightarrow> \<not> has_eq (\<rho>\<^sub>K e K \<phi>)"
+lemma has_rel_\<rho>\<^sub>K: "dsupported \<phi> \<Longrightarrow> \<not> has_rel (\<rho>\<^sub>K e K \<phi>)"
   by (induct \<phi> rule: \<rho>\<^sub>K.induct) (auto simp: QOr_def)
 
 text \<open>
@@ -1603,8 +1694,8 @@ text \<open>
 \<close>
 
 lemma gsat_noeq:
-  assumes rng: "\<And>\<phi> i. \<not> has_eq \<phi> \<Longrightarrow> rng \<phi> \<pi> i = rng' \<phi> \<pi> i"
-  shows "\<not> has_eq \<psi> \<Longrightarrow> gsat eq rng \<pi> V v k \<psi> = gsat eq' rng' \<pi> V v k \<psi>"
+  assumes rng: "\<And>\<phi> i. \<not> has_rel \<phi> \<Longrightarrow> rng \<phi> \<pi> i = rng' \<phi> \<pi> i"
+  shows "\<not> has_rel \<psi> \<Longrightarrow> gsat eq rng \<pi> V v k \<psi> = gsat eq' rng' \<pi> V v k \<psi>"
 proof (induct \<psi> arbitrary: V v k)
   case (QLet p n \<phi> \<psi>)
   then have "(\<lambda>i. {w. length w = n \<and> gsat eq rng \<pi> V w i \<phi>})
@@ -1612,10 +1703,10 @@ proof (induct \<psi> arbitrary: V v k)
   with QLet show ?case by simp
 qed (auto simp: rng)
 
-lemma ksat_qsat: "\<not> has_eq \<psi> \<Longrightarrow> ksat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
+lemma ksat_qsat: "\<not> has_rel \<psi> \<Longrightarrow> ksat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
   by (rule gsat_noeq) simp_all
 
-lemma dsat_qsat_noeq: "\<not> has_eq \<psi> \<Longrightarrow> dsat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
+lemma dsat_qsat_noeq: "\<not> has_rel \<psi> \<Longrightarrow> dsat \<pi> V v k \<psi> = qsat \<pi> V v k \<psi>"
   by (rule gsat_noeq) simp_all
 
 context efree begin
@@ -1670,6 +1761,12 @@ proof (induct \<phi> arbitrary: v k)
   qed
   from dsupported_Eq_cases[OF Eq.prems(1)] show ?case
     using Eq.prems(2) look by (elim disjE exE) auto
+next
+  case (Less t1 t2)
+  from dsupported_Less_cases[OF Less.prems(1)] show ?case by (elim exE) auto
+next
+  case (LessEq t1 t2)
+  from dsupported_LessEq_cases[OF LessEq.prems(1)] show ?case by (elim exE) auto
 qed auto
 
 end
@@ -1714,7 +1811,7 @@ theorem \<rho>\<^sub>K_correct_ksat:
       "\<And>i r as c. (r, as) \<in> \<Gamma> \<sigma> i \<Longrightarrow> r \<noteq> K c"
   shows "ksat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
      \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
-  using ksat_qsat[OF has_eq_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
+  using ksat_qsat[OF has_rel_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
 
 text \<open>
   The same translation is correct for the implemented semantics, without priming any
@@ -1728,6 +1825,6 @@ theorem \<rho>\<^sub>K_correct_dsat:
       "\<And>i r as c. (r, as) \<in> \<Gamma> \<sigma> i \<Longrightarrow> r \<noteq> K c"
   shows "dsat (\<gamma> e (kprime K \<phi> \<sigma>)) Map.empty v (\<iota> (kprime K \<phi> \<sigma>) i) (\<rho>\<^sub>K e K \<phi>)
      \<longleftrightarrow> Formula.sat \<sigma> Map.empty v i \<phi>"
-  using dsat_qsat_noeq[OF has_eq_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
+  using dsat_qsat_noeq[OF has_rel_\<rho>\<^sub>K[OF assms(1)]] \<rho>\<^sub>K_correct_qsat[OF assms] by simp
 
 end
