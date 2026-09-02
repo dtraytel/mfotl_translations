@@ -2,36 +2,35 @@ theory MFOTL_To_TeSSLa_Streams
   imports "MFODL_Monitor_Optimized.Formula"
 begin
 
-section \<open>Correctness of the MFOTL to TeSSLa translation\<close>
+section \<open>The relational reference layer of the MFOTL to TeSSLa translation\<close>
 
 text \<open>
-  This theory formalizes the MFOTL to TeSSLa compiler of MonitoringFace
-  (mfotl2tessla.py) and proves it correct against the MFOTL semantics of the AFP
-  entry MFODL_Monitor_Optimized.
+  This theory is the reference layer of the correctness proof of the MonitoringFace
+  compiler mfotl2tessla.py (see TeSSLa.thy for the deep embedding of the generated
+  TeSSLa code and MFOTL_To_TeSSLa.thy for the compiler and its correctness theorems).
+  It describes what the generated streams compute in relational terms, and proves that
+  these relations are the MFOTL semantics of the AFP entry MFODL_Monitor_Optimized.
 
   The compiler's encoding is relational and synchronous: the TeSSLa time axis is the
   time-point index; the timestamps are data, carried on an input stream that ticks at
   every time-point; each predicate of the signature becomes one input stream holding,
   per time-point, the set of its argument tuples; and every subformula compiles to one
   set-valued stream that ticks at every time-point and holds the subformula's
-  relation, i.e., the set of satisfying assignments to its free variables.  All TeSSLa
-  operators the generated specifications use (slift, and merge/last/const over the
-  always-ticking timestamp stream) preserve this discipline, so the compiled
-  specifications live in the synchronous fragment of TeSSLa, which we model by
-  functions from time-points to values.  A recursive stream definition
-  "def s = f(merge(last(s, ts), tick), ...)" becomes a primitive recursion whose value
-  at time-point 0 sees the empty relation and at i+1 sees the value at i.
+  relation, i.e., the set of satisfying assignments to its free variables.  The
+  reference layer models such a stream as a function from time-points to relations
+  (functions tsl and t_root below); a recursive stream definition
+  "def s = f(merge(last(s, ts), tick), ...)" corresponds to a primitive recursion whose
+  value at time-point 0 sees the empty relation and at i+1 sees the value at i.  The
+  theory MFOTL_To_TeSSLa proves that every model of the generated TeSSLa specification
+  (evaluated by the deep semantics of TeSSLa.thy) carries exactly the encodings of these
+  reference streams.
 
-  The compiler represents a relation as a set of integer lists over the sorted list
-  of free variable names.  We model a tuple as a finite map from (de Bruijn) variables
-  to values, which is isomorphic to the list representation via the sorted column
-  order, and we allow arbitrary event_data values where the tool's phase-0 parser
-  restricts columns to integers (a restriction of the verdict re-parser, not of the
-  evaluation).  With this reading, each compile_* method of the compiler corresponds
-  to one clause of the function tsl below, and the emitted stream equations correspond
-  to the recursions t_since and t_sinceM_reg, including the anchor registers of the
-  metric operators and their earliest-anchor deduplication for intervals with an
-  infinite right endpoint.
+  A tuple is a finite map from (de Bruijn) variables to values, which is isomorphic
+  to the compiler's list representation over the sorted column order.  Each compile_*
+  method of the compiler corresponds to one clause of the function tsl below, and the
+  emitted stream equations correspond to the recursions t_since and t_sinceM_reg,
+  including the anchor registers of the metric operators and their earliest-anchor
+  deduplication for intervals with an infinite right endpoint.
 
   The supported fragment is the compiler's own safety check (check_safety),
   formalized as tsafe: predicates over variables and constants, equalities with at
@@ -44,8 +43,8 @@ text \<open>
 
   The main results are tsl_correct -- the stream of a safe subformula holds, at every
   time-point, exactly the encodings of its satisfying assignments -- and
-  verdict_correct, which relates the boolean verdict stream mf_v to the satisfaction
-  of the existential closure.
+  verdict_correct / t_root_correct, which relate the verdict streams to the
+  satisfaction of the existential closure.
 \<close>
 
 subsection \<open>Tuples as finite maps\<close>
