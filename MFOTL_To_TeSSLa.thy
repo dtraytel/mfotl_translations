@@ -5,7 +5,7 @@ begin
 section \<open>The compiler mfotl2tessla as a function into TeSSLa syntax\<close>
 
 text \<open>
-  This theory defines the code generator of mfotl2tessla.py (phases 0 and 1) as a
+  This theory defines the code generator of mfotl2tessla.py (phases 0, 1 and 2) as a
   function from MFOTL formulas to TeSSLa specifications in the deep embedding of
   TeSSLa.thy, mirroring the compile_* methods of the Python class _CodeGen construct by
   construct, including the value-level lambda bodies (Set.fold, Set.map, List.get, ...),
@@ -25,11 +25,26 @@ text \<open>
     computed by the constructive semantics sem; compile_policy_sem instantiates the
     soundness theorem to this canonical model.
 
+  Phase 2 (the bounded-future roots, _compile_future_policy) is compiled by comp_root and
+  compile_future_policy into deep TeSSLa code as well:
+  \<^item> comp_next_root_sem and comp_ut_root_sem: in every model, the root stream of a
+    compiled Next or Until carries the encoding of the reference anchor sets t_next_root
+    and t_ut_root (the latter through ut_body_sem, which characterises one step of the
+    until state machine: pending anchors, alive register, accumulated hits and the set
+    emitted when a window closes);
+  \<^item> comp_root_sem: the same for the policy core, in terms of the reference t_root;
+  \<^item> compile_future_policy_sound: the late-output stream mf_late_set of the generated
+    specification carries, at every time-point, the encoding of t_root (projected to the
+    columns that survive the existential prefix), and nothing when that set is empty;
+  \<^item> compile_future_policy_verdicts: by the reference theorem t_root_correct, that set
+    consists of exactly the tagged satisfying valuations of the time-points whose
+    decision point is the current one.
+
   Variable names in de Bruijn style are natural numbers; the compiler's column order
   (sorted variable names) is the sorted list of free variables.  Relation elements are
-  TeSSLa values List[Int]; MFOTL event data are encoded as integers (the tool's signature
-  check admits integer columns only).  The bounded-future roots of phase 2 are treated in
-  the reference layer only (t_root, t_root_correct).
+  TeSSLa values List[Int]; anchored relation elements (phase 2) are List[Int] with the
+  anchor's time-point in front.  MFOTL event data are encoded as integers (the tool's
+  signature check admits integer columns only).
 \<close>
 
 subsection \<open>Names, literals and encodings\<close>
@@ -3340,5 +3355,1419 @@ corollary compile_policy_sem:
     and safe: "tsafe \<phi>" and ic: "int_consts \<phi>" and pn: "pnames \<phi> \<subseteq> set preds"
   shows "sem (compile_policy preds \<phi>) ins mf_v t = Some (VBool (\<exists>v. Formula.sat \<sigma> Map.empty v t \<phi>))"
   by (rule compile_policy_sound[OF fin ints inp compile_policy_model[OF safe pn] safe ic pn])
+
+section \<open>Phase 2: bounded-future operators at the root\<close>
+
+text \<open>
+  The compiler's phase 2 (_compile_future_policy, compile_future_root) places one
+  bounded-future operator at the root of the policy, optionally below existential
+  quantifiers, over past-only operands.  The verdict for time-point k is emitted at the
+  time-point that closes k's window, tagged with k, on the late-output stream
+  mf_late_set (elements [k] + tuple).  We mirror compile_next_root and compile_until_root
+  (EVENTUALLY is TRUE UNTIL and has no constructor in the AFP formula datatype), the
+  end-of-trace flush mf_fr_flush (which never fires on the infinite traces of the AFP
+  formalization, where mf_eof carries no event), and the projection mf_frp of the
+  peeled quantified variables.
+\<close>
+
+subsection \<open>Names and the generated definitions\<close>
+
+abbreviation mf_tp :: tname where "mf_tp \<equiv> N ''mf_tp''"
+abbreviation mf_fr :: tname where "mf_fr \<equiv> N ''mf_fr''"
+abbreviation mf_fr_ptp :: tname where "mf_fr_ptp \<equiv> N ''mf_fr_ptp''"
+abbreviation mf_fr_pts :: tname where "mf_fr_pts \<equiv> N ''mf_fr_pts''"
+abbreviation mf_fr_prev :: tname where "mf_fr_prev \<equiv> N ''mf_fr_prev''"
+abbreviation mf_fr_st :: tname where "mf_fr_st \<equiv> N ''mf_fr_st''"
+abbreviation mf_fr_flush :: tname where "mf_fr_flush \<equiv> N ''mf_fr_flush''"
+abbreviation mf_frf :: tname where "mf_frf \<equiv> N ''mf_frf''"
+abbreviation mf_frp :: tname where "mf_frp \<equiv> N ''mf_frp''"
+abbreviation mf_haslate :: tname where "mf_haslate \<equiv> N ''mf_haslate''"
+abbreviation mf_late_set :: tname where "mf_late_set \<equiv> N ''mf_late_set''"
+
+abbreviation v_phi :: tname where "v_phi \<equiv> N ''phi''"
+abbreviation v_j :: tname where "v_j \<equiv> N ''j''"
+abbreviation v_pj :: tname where "v_pj \<equiv> N ''pj''"
+abbreviation v_ptau :: tname where "v_ptau \<equiv> N ''ptau''"
+abbreviation v_nacc :: tname where "v_nacc \<equiv> N ''nacc''"
+abbreviation v_pv :: tname where "v_pv \<equiv> N ''pv''"
+abbreviation v_pp :: tname where "v_pp \<equiv> N ''pp''"
+abbreviation v_h1 :: tname where "v_h1 \<equiv> N ''h1''"
+abbreviation v_hacc :: tname where "v_hacc \<equiv> N ''hacc''"
+abbreviation v_hacc2 :: tname where "v_hacc2 \<equiv> N ''hacc2''"
+abbreviation v_closedt :: tname where "v_closedt \<equiv> N ''closedt''"
+abbreviation v_cacc :: tname where "v_cacc \<equiv> N ''cacc''"
+abbreviation v_emitset :: tname where "v_emitset \<equiv> N ''emitset''"
+abbreviation v_eacc :: tname where "v_eacc \<equiv> N ''eacc''"
+abbreviation v_e3 :: tname where "v_e3 \<equiv> N ''e3''"
+abbreviation v_pnew :: tname where "v_pnew \<equiv> N ''pnew''"
+abbreviation v_pacc :: tname where "v_pacc \<equiv> N ''pacc''"
+abbreviation v_e4 :: tname where "v_e4 \<equiv> N ''e4''"
+abbreviation v_a1 :: tname where "v_a1 \<equiv> N ''a1''"
+abbreviation v_ep :: tname where "v_ep \<equiv> N ''ep''"
+abbreviation v_aacc2 :: tname where "v_aacc2 \<equiv> N ''aacc2''"
+abbreviation v_u :: tname where "v_u \<equiv> N ''u''"
+abbreviation v_akept :: tname where "v_akept \<equiv> N ''akept''"
+abbreviation v_ea :: tname where "v_ea \<equiv> N ''ea''"
+abbreviation v_anew :: tname where "v_anew \<equiv> N ''anew''"
+abbreviation v_e5 :: tname where "v_e5 \<equiv> N ''e5''"
+
+text \<open>_closed_cond: the difference lies strictly past the (inclusive) right endpoint.\<close>
+
+definition closes :: "\<I> \<Rightarrow> vexp \<Rightarrow> vexp" where
+  "closes I d = (case right I of enat r \<Rightarrow> VGt d (lit_nat r) | \<infinity> \<Rightarrow> vfalse)"
+
+definition tp_def :: "tname \<times> sexp" where
+  "tp_def = (mf_tp, STime (SRef mf_ts))"
+
+text \<open>compile_next_root.\<close>
+
+definition next_root_defs :: "\<I> \<Rightarrow> tname \<Rightarrow> (tname \<times> sexp) list" where
+  "next_root_defs I sub = [
+     (mf_fr_ptp, SMerge (SLast (SRef mf_tp) (SRef mf_ts)) (SConst (lit_int (- 1)) (SRef mf_ts))),
+     (mf_fr_pts, SMerge (SLast (SRef mf_ts) (SRef mf_ts)) (SConst (lit_int (- 1)) (SRef mf_ts))),
+     (mf_fr, SLift [SRef sub, SRef mf_ts, SRef mf_tp, SRef mf_fr_ptp, SRef mf_fr_pts] [v_phi, v_tau, v_j, v_pj, v_ptau]
+        (If (VAnd (VGe (Var v_pj) (lit_nat 0)) (window I (VSub (Var v_tau) (Var v_ptau))))
+            (SetFold (Var v_phi) empty_set v_nacc v_v (SetAdd (Var v_nacc) (ListPrepend (Var v_pj) (Var v_v))))
+            empty_set))]"
+
+text \<open>compile_until_root: the state is (pending, alive, hits, emitted).\<close>
+
+definition ut_check :: "bool \<Rightarrow> nat list \<Rightarrow> nat list \<Rightarrow> vexp" where
+  "ut_check neg alc bec = (let c = SetContains (Proj 2 (Var v_pv))
+       (ListPrepend (ListGet (Var v_e) (lit_nat 0)) (tuple_from v_v (map (idx bec) alc)))
+     in if neg then VNot c else c)"
+
+definition ut_a_update :: "bool \<Rightarrow> vexp \<Rightarrow> vexp" where
+  "ut_a_update neg rest = (if neg
+     then Let v_a1 (SetFold (Var v_pp) (Proj 2 (Var v_pv)) v_aacc v_ep
+            (SetFold (Var v_al) (Var v_aacc) v_aacc2 v_u
+               (SetAdd (Var v_aacc2) (ListPrepend (ListGet (Var v_ep) (lit_nat 0)) (Var v_u))))) rest
+     else Let v_akept (SetFold (Proj 2 (Var v_pv)) empty_set v_aacc v_ea
+            (If (SetContains (Var v_al) (ListTail (Var v_ea))) (SetAdd (Var v_aacc) (Var v_ea)) (Var v_aacc)))
+          (Let v_a1 (SetFold (Var v_al) (Var v_akept) v_aacc2 v_u
+            (SetAdd (Var v_aacc2) (ListPrepend (Var v_j) (Var v_u)))) rest))"
+
+definition ut_body :: "bool \<Rightarrow> \<I> \<Rightarrow> nat list \<Rightarrow> nat list \<Rightarrow> vexp" where
+  "ut_body neg I alc bec =
+    Let v_pp (SetAdd (Proj 1 (Var v_pv)) (list_expr [Var v_j, Var v_tau]))
+    (Let v_h1 (SetFold (Var v_pp) (Proj 3 (Var v_pv)) v_hacc v_e
+        (If (window I (VSub (Var v_tau) (ListGet (Var v_e) (lit_nat 1))))
+            (SetFold (Var v_be) (Var v_hacc) v_hacc2 v_v
+               (If (VOr (VEq (ListGet (Var v_e) (lit_nat 0)) (Var v_j)) (ut_check neg alc bec))
+                   (SetAdd (Var v_hacc2) (ListPrepend (ListGet (Var v_e) (lit_nat 0)) (Var v_v)))
+                   (Var v_hacc2)))
+            (Var v_hacc)))
+    (ut_a_update neg
+    (Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2
+        (If (closes I (VSub (Var v_tau) (ListGet (Var v_e2) (lit_nat 1))))
+            (SetAdd (Var v_cacc) (list_expr [ListGet (Var v_e2) (lit_nat 0)])) (Var v_cacc)))
+    (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3
+        (If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e3) (lit_nat 0)]))
+            (SetAdd (Var v_eacc) (Var v_e3)) (Var v_eacc)))
+    (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4
+        (If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e4) (lit_nat 0)]))
+            (Var v_pacc) (SetAdd (Var v_pacc) (Var v_e4))))
+    (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5
+        (If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e5) (lit_nat 0)]))
+            (Var v_kacc) (SetAdd (Var v_kacc) (Var v_e5))))
+    (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])))))))"
+
+definition ut_root_defs :: "bool \<Rightarrow> \<I> \<Rightarrow> tname \<Rightarrow> nat list \<Rightarrow> tname \<Rightarrow> nat list \<Rightarrow> (tname \<times> sexp) list" where
+  "ut_root_defs neg I al alc be bec = [
+     (mf_fr_prev, SMerge (SLast (SRef mf_fr_st) (SRef mf_ts))
+        (SConst (Tup [empty_set, empty_set, empty_set, empty_set]) (SRef mf_ts))),
+     (mf_fr_st, SLift [SRef mf_fr_prev, SRef al, SRef be, SRef mf_ts, SRef mf_tp] [v_pv, v_al, v_be, v_tau, v_j]
+        (ut_body neg I alc bec)),
+     (mf_fr, SLift [SRef mf_fr_st] [v_t] (Proj 4 (Var v_t))),
+     (mf_fr_flush, SLift [SLast (SRef mf_fr_st) (SRef mf_eof)] [v_t] (Proj 3 (Var v_t))),
+     (mf_frf, SMerge (SRef mf_fr) (SRef mf_fr_flush))]"
+
+text \<open>compile_future_root: the late-output stream, the value columns, the counter, and
+  the definitions (mf_tp is emitted first by the caller).\<close>
+
+definition comp_root :: "nat \<Rightarrow> Formula.formula \<Rightarrow> tname \<times> nat list \<times> nat \<times> (tname \<times> sexp) list" where
+  "comp_root c \<phi> = (case \<phi> of
+     Formula.Next I \<phi>' \<Rightarrow> (let (sn, sc, c1, D1) = comp c \<phi>' in (mf_fr, sc, c1, D1 @ next_root_defs I sn))
+   | Formula.Until \<phi>1 I \<phi>2 \<Rightarrow> (let
+       neg = (is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {});
+       (al, alc, c1, D1) = (if neg then comp c (un_neg \<phi>1) else comp c \<phi>1);
+       (be, bec, c2, D2) = comp c1 \<phi>2
+     in (mf_frf, bec, c2, D1 @ D2 @ ut_root_defs neg I al alc be bec))
+   | _ \<Rightarrow> (F 0, [], c, []))"
+
+text \<open>The existential prefix of the policy (peel_vars) and its core.\<close>
+
+fun peel :: "Formula.formula \<Rightarrow> nat \<times> Formula.formula" where
+  "peel (Formula.Exists \<phi>) = (let (n, c) = peel \<phi> in (Suc n, c))"
+| "peel \<phi> = (0, \<phi>)"
+
+text \<open>_compile_future_policy.  The peeled variables are the de Bruijn indices below n;
+  the projection mf_frp keeps the tag and the remaining value columns.\<close>
+
+definition compile_future_policy :: "Formula.name list \<Rightarrow> Formula.formula \<Rightarrow> tspec" where
+  "compile_future_policy preds \<phi> = (let
+     (n, core) = peel \<phi>;
+     (late, vc, c, D) = comp_root 0 core;
+     fc = filter (\<lambda>x. n \<le> x) vc;
+     kept = map (\<lambda>x. idx vc x + 1) fc;
+     frp = (mf_frp, SLift [SRef late] [v_s] (SetMap (Var v_s) v_e
+              (list_expr (ListGet (Var v_e) (lit_nat 0) # map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) kept))));
+     late' = (if fc = vc then late else mf_frp);
+     haslate = (mf_haslate, SLift [SRef late'] [v_s] (VGt (SetSize (Var v_s)) (lit_nat 0)))
+   in \<lparr> tins = [mf_ts, mf_eof] @ map pname preds,
+        tdefs = (mf_tick, SConst empty_set (SRef mf_ts)) # tp_def # D @ (if fc = vc then [] else [frp]) @ [haslate],
+        touts = [(mf_late_set, SFilter (SRef late') (SRef mf_haslate)), (mf_ts, SRef mf_ts)] \<rparr>)"
+
+subsection \<open>Semantic helpers for phase 2\<close>
+
+lemma seval_SLift3_pt:
+  assumes "seval \<rho> s1 t = Some v1" "seval \<rho> s2 t = Some v2" "seval \<rho> s3 t = Some v3"
+  shows "seval \<rho> (SLift [s1, s2, s3] [x, y, z] b) t = Some (veval (cenv(z := v3, y := v2, x := v1)) b)"
+  using assms by (auto simp: Let_def sig_Some)
+
+lemma seval_SLift5_pt:
+  assumes "seval \<rho> s1 t = Some v1" "seval \<rho> s2 t = Some v2" "seval \<rho> s3 t = Some v3"
+    "seval \<rho> s4 t = Some v4" "seval \<rho> s5 t = Some v5"
+  shows "seval \<rho> (SLift [s1, s2, s3, s4, s5] [x, y, z, u, w] b) t
+     = Some (veval (cenv(w := v5, u := v4, z := v3, y := v2, x := v1)) b)"
+  using assms by (auto simp: Let_def sig_Some)
+
+lemma veval_Proj: "veval E (Proj i e) = (let l = vtup (veval E e) in if 0 < i \<and> i \<le> length l then l ! (i - 1) else VUnit)"
+  by simp
+
+lemma vfold_insert_gen:
+  "ffold (\<lambda>v a. VSet (finsert (g v) (vset a))) a0 S = (if S = {||} then a0 else VSet (vset a0 |\<union>| g |`| S))"
+proof -
+  interpret comp_fun_commute "\<lambda>v a. VSet (finsert (g v) (vset a))"
+    by unfold_locales (auto simp: fun_eq_iff)
+  show ?thesis by (induct S) (auto simp: fset_eq_iff)
+qed
+
+lemma vfold_union_if:
+  "ffold (\<lambda>v a. if P v then (if G v = {||} then a else VSet (vset a |\<union>| G v)) else a) (VSet A) S
+     = VSet (A |\<union>| ffUnion (G |`| ffilter P S))"
+proof -
+  interpret comp_fun_commute "\<lambda>v a. if P v then (if G v = {||} then a else VSet (vset a |\<union>| G v)) else a"
+    by unfold_locales (auto simp: fun_eq_iff)
+  show ?thesis
+  proof (induct S)
+    case empty
+    show ?case by (subst ffold_empty) (simp add: fset_eq_iff ffUnion.rep_eq fimage.rep_eq ffilter.rep_eq)
+  next
+    case (insert x S)
+    show ?case
+      by (subst ffold_finsert[OF insert.hyps(1)])
+         (unfold insert.hyps(2), auto simp: fset_eq_iff ffUnion.rep_eq fimage.rep_eq ffilter.rep_eq)
+  qed
+qed
+
+text \<open>Encodings of the pending anchors (time-point and timestamp) and of tag lists.\<close>
+
+definition enc_pend :: "(nat \<Rightarrow> nat) \<Rightarrow> nat \<Rightarrow> val" where
+  "enc_pend ts k = VList [VInt (int k), VInt (int (ts k))]"
+
+definition enc_pends :: "(nat \<Rightarrow> nat) \<Rightarrow> nat set \<Rightarrow> val" where
+  "enc_pends ts P = VSet (Abs_fset (enc_pend ts ` P))"
+
+definition enc_tag :: "nat \<Rightarrow> val" where
+  "enc_tag k = VList [VInt (int k)]"
+
+lemma enc_pend_inj[simp]: "enc_pend ts k = enc_pend ts k' \<longleftrightarrow> k = k'"
+  by (auto simp: enc_pend_def)
+
+lemma enc_tag_inj[simp]: "enc_tag k = enc_tag k' \<longleftrightarrow> k = k'"
+  by (simp add: enc_tag_def)
+
+lemma enc_pend_get0: "veval E (ListGet (Var x) (lit_nat 0)) = VInt (int k)" if "E x = enc_pend ts k"
+  using that by (simp add: enc_pend_def Let_def)
+
+lemma enc_pend_get1: "veval E (ListGet (Var x) (lit_nat 1)) = VInt (int (ts k))" if "E x = enc_pend ts k"
+  using that by (simp add: enc_pend_def Let_def)
+
+lemma enc_anchor_get0: "veval E (ListGet (Var x) (lit_nat 0)) = VInt (int (fst a))" if "E x = enc_anchor cs a"
+  using that by (simp add: enc_anchor_def Let_def)
+
+lemma enc_anchor_prepend: "VList (VInt (int k) # vlist (enc_tuple cs w)) = enc_anchor cs (k, w)"
+  by (simp add: enc_anchor_def enc_tuple_def)
+
+lemma enc_anchor_inj:
+  assumes "dom w = set cs" "\<forall>x\<in>set cs. is_int (the (w x))" "dom w' = set cs" "\<forall>x\<in>set cs. is_int (the (w' x))"
+    and "enc_anchor cs (k, w) = enc_anchor cs (k', w')"
+  shows "k = k' \<and> w = w'"
+proof
+  show "k = k'" using assms(5) by (simp add: enc_anchor_def)
+  have "enc_tuple cs w = enc_tuple cs w'" using assms(5) by (simp add: enc_anchor_def enc_tuple_def)
+  then show "w = w'" by (rule enc_tuple_inj'[OF assms(1-4)])
+qed
+
+lemma vset_enc_pends: "finite P \<Longrightarrow> fset (vset (enc_pends ts P)) = enc_pend ts ` P"
+  by (simp add: enc_pends_def)
+
+lemma enc_pends_empty: "enc_pends ts {} = VSet {||}"
+  by (simp add: enc_pends_def Abs_fset_empty)
+
+lemma enc_areg_empty: "enc_areg cs {} = VSet {||}"
+  by (simp add: enc_areg_def Abs_fset_empty)
+
+context compiled
+begin
+
+lemma \<rho>_tp:
+  assumes "tp_def \<in> set (tdefs S)"
+  shows "\<rho> mf_tp t = Some (VInt (int t))"
+  using model_def[OF model assms[unfolded tp_def_def]] by simp
+
+lemma \<rho>_eof: "mf_eof \<in> set (tins S) \<Longrightarrow> \<rho> mf_eof t = None"
+  using model_in[OF model] inp unfolding input_ok_def by auto
+
+end
+
+subsection \<open>compile_next_root\<close>
+
+context compiled
+begin
+
+lemma comp_next_root_sem:
+  assumes sub: "good sn sc \<phi>" and wf: "\<And>t. wf_rel sc (tsl \<sigma> \<phi> t)"
+    and Dtp: "tp_def \<in> set (tdefs S)" and D: "set (next_root_defs I sn) \<subseteq> set (tdefs S)"
+  shows "\<rho> mf_fr j = Some (enc_areg sc (t_next_root I (\<tau> \<sigma>) (tsl \<sigma> \<phi>) j))"
+proof -
+  let ?body = "If (VAnd (VGe (Var v_pj) (lit_nat 0)) (window I (VSub (Var v_tau) (Var v_ptau))))
+            (SetFold (Var v_phi) empty_set v_nacc v_v (SetAdd (Var v_nacc) (ListPrepend (Var v_pj) (Var v_v))))
+            empty_set"
+  have D1: "(mf_fr_ptp, SMerge (SLast (SRef mf_tp) (SRef mf_ts)) (SConst (lit_int (- 1)) (SRef mf_ts))) \<in> set (tdefs S)"
+    and D2: "(mf_fr_pts, SMerge (SLast (SRef mf_ts) (SRef mf_ts)) (SConst (lit_int (- 1)) (SRef mf_ts))) \<in> set (tdefs S)"
+    and D3: "(mf_fr, SLift [SRef sn, SRef mf_ts, SRef mf_tp, SRef mf_fr_ptp, SRef mf_fr_pts]
+        [v_phi, v_tau, v_j, v_pj, v_ptau] ?body) \<in> set (tdefs S)"
+    using D unfolding next_root_defs_def by auto
+  have tp: "\<rho> mf_tp t = Some (VInt (int t))" for t by (rule \<rho>_tp[OF Dtp])
+  have ticks_tp: "ticks (\<rho> mf_tp)" by (simp add: ticks_def tp)
+  have ptp: "\<rho> mf_fr_ptp t = (if t = 0 then Some (VInt (- 1)) else Some (VInt (int (t - 1))))" for t
+    unfolding model_def[OF model D1]
+    by (subst seval_last_merge[where \<rho> = \<rho> and x = mf_tp, OF ticks_ts ticks_tp]) (simp add: tp)
+  have pts: "\<rho> mf_fr_pts t = (if t = 0 then Some (VInt (- 1)) else Some (VInt (int (\<tau> \<sigma> (t - 1)))))" for t
+    unfolding model_def[OF model D2]
+    by (subst seval_last_merge[where \<rho> = \<rho> and x = mf_ts, OF ticks_ts ticks_ts]) simp
+  let ?R = "tsl \<sigma> \<phi> j"
+  have finR: "finite ?R" using wf[of j] by (simp add: wf_rel_def)
+  let ?E = "\<lambda>pj ptau. cenv(v_ptau := ptau, v_pj := pj, v_j := VInt (int j), v_tau := VInt (int (\<tau> \<sigma> j)),
+     v_phi := enc_rel sc ?R)"
+  have fr: "\<rho> mf_fr j = Some (veval (?E (the (\<rho> mf_fr_ptp j)) (the (\<rho> mf_fr_pts j))) ?body)"
+    unfolding model_def[OF model D3]
+    by (rule seval_SLift5_pt) (simp_all add: sub[unfolded good_def] tp ptp pts)
+  show ?thesis
+  proof (cases j)
+    case 0
+    then show ?thesis unfolding fr ptp pts by (simp add: t_next_root_def enc_areg_empty)
+  next
+    case (Suc i)
+    let ?g = "\<lambda>v. VList (VInt (int i) # vlist v)"
+    have ptp': "the (\<rho> mf_fr_ptp j) = VInt (int i)" and pts': "the (\<rho> mf_fr_pts j) = VInt (int (\<tau> \<sigma> i))"
+      by (simp_all add: ptp pts Suc)
+    have tn: "t_next_root I (\<tau> \<sigma>) (tsl \<sigma> \<phi>) j = (if mem (\<tau> \<sigma> j - \<tau> \<sigma> i) I then Pair i ` ?R else {})"
+      by (simp add: t_next_root_def Suc)
+    have "\<tau> \<sigma> i \<le> \<tau> \<sigma> j" by (simp add: Suc)
+    then have w: "vbool (veval (?E (VInt (int i)) (VInt (int (\<tau> \<sigma> i)))) (window I (VSub (Var v_tau) (Var v_ptau))))
+        \<longleftrightarrow> mem (\<tau> \<sigma> j - \<tau> \<sigma> i) I"
+      by (rule window_sem) simp
+    have fold: "veval (?E (VInt (int i)) (VInt (int (\<tau> \<sigma> i))))
+        (SetFold (Var v_phi) empty_set v_nacc v_v (SetAdd (Var v_nacc) (ListPrepend (Var v_pj) (Var v_v))))
+        = VSet ({||} |\<union>| ?g |`| vset (enc_rel sc ?R))"
+      unfolding veval_SetFold by (simp add: vfold_insert)
+    have img: "fset (?g |`| vset (enc_rel sc ?R)) = enc_anchor sc ` (Pair i ` ?R)"
+      unfolding fimage.rep_eq vset_enc_rel[OF wf] image_image by (simp add: enc_anchor_prepend)
+    have img': "enc_areg sc (Pair i ` ?R) = VSet (?g |`| vset (enc_rel sc ?R))"
+      unfolding enc_areg_def using img by (metis fset_inverse)
+    have fold': "ffold (\<lambda>v a. VSet (finsert (?g v) (vset a))) (VSet {||}) (vset (enc_rel sc ?R))
+        = enc_areg sc (Pair i ` ?R)"
+      unfolding vfold_insert img' by simp
+    show ?thesis unfolding fr ptp' pts' tn
+      by (simp add: w fold' enc_areg_empty)
+  qed
+qed
+
+end
+
+subsection \<open>compile_until_root: one step of the state machine\<close>
+
+lemma Abs_fset_eq: "fset X = S \<Longrightarrow> X = Abs_fset S"
+  by (metis fset_inverse)
+
+lemma enc_areg_eqI: "fset X = enc_anchor cs ` A \<Longrightarrow> VSet X = enc_areg cs A"
+  unfolding enc_areg_def by (metis fset_inverse)
+
+lemma enc_pends_eqI: "fset X = enc_pend ts ` P \<Longrightarrow> VSet X = enc_pends ts P"
+  unfolding enc_pends_def by (metis fset_inverse)
+
+lemma VSet_id_img: "VSet ({||} |\<union>| (\<lambda>v. v) |`| X) = VSet X"
+  by simp
+
+lemma ffilter_enc:
+  assumes "fset X = f ` S" "\<And>a. a \<in> S \<Longrightarrow> Q (f a) \<longleftrightarrow> P a"
+  shows "fset (ffilter Q X) = f ` {a \<in> S. P a}"
+  using assms by (auto simp: ffilter.rep_eq)
+
+lemma veval_Let_val: "veval E e = V \<Longrightarrow> veval E (Let x e b) = veval (E(x := V)) b"
+  by simp
+
+lemma veval_SetContains: "veval E (SetContains s x) = VBool (veval E x |\<in>| vset (veval E s))"
+  by simp
+
+lemma veval_VOr: "veval E (VOr a b) = VBool (vbool (veval E a) \<or> vbool (veval E b))"
+  by simp
+
+lemma veval_VNot: "veval E (VNot a) = VBool (\<not> vbool (veval E a))"
+  by simp
+
+lemma vlist_enc_pend[simp]: "vlist (enc_pend ts k) = [VInt (int k), VInt (int (ts k))]"
+  by (simp add: enc_pend_def)
+
+lemma vlist_enc_anchor[simp]: "vlist (enc_anchor cs a) = VInt (int (fst a)) # map (\<lambda>x. VInt (ed_int (the (snd a x)))) cs"
+  by (simp add: enc_anchor_def)
+
+lemma enc_tuple_VList[simp]: "VList (map (\<lambda>x. VInt (ed_int (the (w x)))) cs) = enc_tuple cs w"
+  by (simp add: enc_tuple_def)
+
+lemma enc_anchor_VList[simp]: "VList (VInt (int k) # map (\<lambda>x. VInt (ed_int (the (w x)))) cs) = enc_anchor cs (k, w)"
+  by (simp add: enc_anchor_def)
+
+lemma enc_pends_insert:
+  "finite P \<Longrightarrow> VSet (finsert (enc_pend ts j) (vset (enc_pends ts P))) = enc_pends ts (insert j P)"
+  unfolding enc_pends_def by (auto simp: fset_eq_iff)
+
+lemma enc_areg_mem:
+  assumes wf: "wf_areg cs A" and dw: "dom w = set cs'" "\<forall>x\<in>set cs'. is_int (the (w x))"
+    and sub: "set cs \<subseteq> set cs'"
+  shows "enc_anchor cs (k, w) |\<in>| vset (enc_areg cs A) \<longleftrightarrow> (k, w |` set cs) \<in> A"
+proof -
+  have re: "enc_anchor cs (k, w) = enc_anchor cs (k, w |` set cs)"
+    unfolding enc_anchor_def by (simp add: restrict_map_def cong: map_cong)
+  have dres: "dom (w |` set cs) = set cs" "\<forall>x\<in>set cs. is_int (the ((w |` set cs) x))"
+    using dw sub by auto
+  show ?thesis
+  proof
+    assume "enc_anchor cs (k, w) |\<in>| vset (enc_areg cs A)"
+    then obtain e where e: "e \<in> A" "enc_anchor cs (k, w |` set cs) = enc_anchor cs e"
+      unfolding re vset_enc_areg[OF wf] by auto
+    obtain k' u where [simp]: "e = (k', u)" by (cases e)
+    have du: "dom u = set cs" "\<forall>x\<in>set cs. is_int (the (u x))"
+      using bspec[OF wf[unfolded wf_areg_def, THEN conjunct2] e(1)] by simp_all
+    have "k = k' \<and> w |` set cs = u" by (rule enc_anchor_inj[OF dres(1) dres(2) du(1) du(2)]) (use e(2) in simp)
+    then show "(k, w |` set cs) \<in> A" using e(1) by simp
+  next
+    assume "(k, w |` set cs) \<in> A"
+    then have "enc_anchor cs (k, w |` set cs) \<in> fset (vset (enc_areg cs A))" unfolding vset_enc_areg[OF wf] by simp
+    then show "enc_anchor cs (k, w) |\<in>| vset (enc_areg cs A)" unfolding re .
+  qed
+qed
+
+lemma enc_rel_mem_wf:
+  assumes wf: "wf_rel cs R" and dw: "dom u = set cs" "\<forall>x\<in>set cs. is_int (the (u x))"
+  shows "enc_tuple cs u |\<in>| vset (enc_rel cs R) \<longleftrightarrow> u \<in> R"
+proof -
+  have "u |` set cs = u" unfolding dw(1)[symmetric] by (auto simp: restrict_map_def fun_eq_iff domIff)
+  then show ?thesis using enc_restrict_mem[OF wf dw order_refl] by simp
+qed
+
+lemma window_pend:
+  assumes "E v_tau = VInt (int (ts j))" "E x = enc_pend ts k" "ts k \<le> ts j"
+  shows "vbool (veval E (window I (VSub (Var v_tau) (ListGet (Var x) (lit_nat 1))))) \<longleftrightarrow> mem (ts j - ts k) I"
+  by (rule window_sem[OF assms(3)]) (simp add: assms Let_def)
+
+lemma closes_pend:
+  assumes "right I = enat r" "E v_tau = VInt (int (ts j))" "E x = enc_pend ts k" "ts k \<le> ts j"
+  shows "vbool (veval E (closes I (VSub (Var v_tau) (ListGet (Var x) (lit_nat 1))))) \<longleftrightarrow> \<not> t_within I (ts j) (ts k)"
+proof -
+  have eq: "int (ts j) - int (ts k) = int (ts j - ts k)" using assms(4) by simp
+  have "vbool (veval E (closes I (VSub (Var v_tau) (ListGet (Var x) (lit_nat 1))))) \<longleftrightarrow> int r < int (ts j) - int (ts k)"
+    using assms by (simp add: closes_def Let_def)
+  also have "\<dots> \<longleftrightarrow> \<not> t_within I (ts j) (ts k)" unfolding eq assms(1) t_within_def by auto
+  finally show ?thesis .
+qed
+
+lemma vfv_ut_check: "vfv (ut_check neg alc bec) \<subseteq> {v_pv, v_e, v_v}"
+  using vfv_tuple_from[of v_v] by (auto simp: ut_check_def Let_def split: if_splits)
+
+lemma vfv_window: "vfv (window I d) \<subseteq> vfv d"
+  by (auto simp: window_def split: enat.splits)
+
+lemma vfv_closes: "vfv (closes I d) \<subseteq> vfv d"
+  by (auto simp: closes_def split: enat.splits)
+
+lemma ut_body_sem:
+  fixes ts :: "nat \<Rightarrow> nat" and P :: "nat set" and A H :: "(nat \<times> tuple) set" and AJ BJ :: trel
+  assumes mono: "\<And>k. k \<le> j \<Longrightarrow> ts k \<le> ts j"
+    and r: "right I = enat r"
+    and finP: "finite P" and Pj: "\<forall>k\<in>P. k \<le> j"
+    and wfA: "wf_areg alc A" and wfH: "wf_areg bec H"
+    and wfa: "wf_rel alc AJ" and wfb: "wf_rel bec BJ"
+    and sub: "set alc \<subseteq> set bec"
+    and E: "E v_j = VInt (int j)" "E v_tau = VInt (int (ts j))" "E v_be = enc_rel bec BJ" "E v_al = enc_rel alc AJ"
+           "E v_pv = VTuple [enc_pends ts P, enc_areg alc A, enc_areg bec H, Ep]"
+  shows "veval E (ut_body neg I alc bec) = (let
+      pp = insert j P;
+      h1 = H \<union> {(k, w) | k w. k \<in> pp \<and> mem (ts j - ts k) I \<and> w \<in> BJ \<and> (k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg)};
+      A1 = (if neg then A \<union> {(k, u) | k u. k \<in> pp \<and> u \<in> AJ} else {ku \<in> A. snd ku \<in> AJ} \<union> Pair j ` AJ);
+      cl = {k \<in> pp. \<not> t_within I (ts j) (ts k)}
+    in VTuple [enc_pends ts (pp - cl), enc_areg alc {ku \<in> A1. fst ku \<notin> cl},
+               enc_areg bec {kw \<in> h1. fst kw \<notin> cl}, enc_areg bec {kw \<in> h1. fst kw \<in> cl}])"
+proof -
+  define pp where "pp = insert j P"
+  define h1 where "h1 = H \<union> {(k, w) | k w. k \<in> pp \<and> mem (ts j - ts k) I \<and> w \<in> BJ \<and> (k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg)}"
+  define A1 where "A1 = (if neg then A \<union> {(k, u) | k u. k \<in> pp \<and> u \<in> AJ} else {ku \<in> A. snd ku \<in> AJ} \<union> Pair j ` AJ)"
+  define cl where "cl = {k \<in> pp. \<not> t_within I (ts j) (ts k)}"
+  have finpp: "finite pp" and ppj: "\<forall>k\<in>pp. k \<le> j" using finP Pj by (auto simp: pp_def)
+  have tsk: "ts k \<le> ts j" if "k \<in> pp" for k using ppj that by (auto intro: mono)
+  have finA: "finite A" and finH: "finite H" and finAJ: "finite AJ" and finBJ: "finite BJ"
+    using wfA wfH wfa wfb by (simp_all add: wf_areg_def wf_rel_def)
+  note wfA' = bspec[OF wfA[unfolded wf_areg_def, THEN conjunct2]]
+  note wfH' = bspec[OF wfH[unfolded wf_areg_def, THEN conjunct2]]
+  note wfa' = bspec[OF wfa[unfolded wf_rel_def, THEN conjunct2]]
+  note wfb' = bspec[OF wfb[unfolded wf_rel_def, THEN conjunct2]]
+  have wfh1: "wf_areg bec h1"
+  proof -
+    have "h1 \<subseteq> H \<union> pp \<times> BJ" unfolding h1_def by auto
+    then have "finite h1" using finH finpp finBJ by (auto intro: finite_subset)
+    moreover have "dom (snd e) = set bec \<and> (\<forall>x\<in>set bec. is_int (the (snd e x)))" if "e \<in> h1" for e
+    proof -
+      from that consider "e \<in> H" | w where "snd e = w" "w \<in> BJ" unfolding h1_def by auto
+      then show ?thesis
+      proof cases
+        case 1 show ?thesis by (rule wfH'[OF 1])
+      next
+        case 2 show ?thesis using wfb'[OF 2(2)] unfolding 2(1) .
+      qed
+    qed
+    ultimately show ?thesis unfolding wf_areg_def by (intro conjI ballI) auto
+  qed
+  have wfA1: "wf_areg alc A1"
+  proof -
+    have "A1 \<subseteq> A \<union> pp \<times> AJ" unfolding A1_def pp_def by auto
+    then have "finite A1" using finA finpp finAJ by (auto intro: finite_subset)
+    moreover have "dom (snd e) = set alc \<and> (\<forall>x\<in>set alc. is_int (the (snd e x)))" if "e \<in> A1" for e
+    proof -
+      from that consider "e \<in> A" | u where "snd e = u" "u \<in> AJ" unfolding A1_def by (auto split: if_splits)
+      then show ?thesis
+      proof cases
+        case 1 show ?thesis by (rule wfA'[OF 1])
+      next
+        case 2 show ?thesis using wfa'[OF 2(2)] unfolding 2(1) .
+      qed
+    qed
+    ultimately show ?thesis unfolding wf_areg_def by (intro conjI ballI) auto
+  qed
+  note fin_h1 = wfh1[unfolded wf_areg_def, THEN conjunct1] and fin_A1 = wfA1[unfolded wf_areg_def, THEN conjunct1]
+  \<comment> \<open>pp\<close>
+  let ?E1 = "E(v_pp := enc_pends ts pp)"
+  let ?PPS = "vset (enc_pends ts pp)" and ?BS = "vset (enc_rel bec BJ)" and ?AS = "vset (enc_rel alc AJ)"
+  have fsPP: "fset ?PPS = enc_pend ts ` pp" by (rule vset_enc_pends[OF finpp])
+  have ppv: "veval E (SetAdd (Proj 1 (Var v_pv)) (list_expr [Var v_j, Var v_tau])) = enc_pends ts pp"
+    unfolding pp_def using enc_pends_insert[OF finP, of ts j] by (simp add: E enc_pend_def Let_def)
+  \<comment> \<open>h1\<close>
+  let ?W = "\<lambda>e. vbool (veval (?E1(v_e := e)) (window I (VSub (Var v_tau) (ListGet (Var v_e) (lit_nat 1)))))"
+  let ?C = "\<lambda>e v. vbool (veval (?E1(v_e := e, v_v := v)) (VOr (VEq (ListGet (Var v_e) (lit_nat 0)) (Var v_j)) (ut_check neg alc bec)))"
+  let ?g = "\<lambda>e v. VList (veval (?E1(v_e := e)) (ListGet (Var v_e) (lit_nat 0)) # vlist v)"
+  let ?G = "\<lambda>e. ?g e |`| ffilter (?C e) ?BS"
+  let ?hbody = "If (VOr (VEq (ListGet (Var v_e) (lit_nat 0)) (Var v_j)) (ut_check neg alc bec))
+            (SetAdd (Var v_hacc2) (ListPrepend (ListGet (Var v_e) (lit_nat 0)) (Var v_v))) (Var v_hacc2)"
+  let ?ebody = "If (window I (VSub (Var v_tau) (ListGet (Var v_e) (lit_nat 1))))
+            (SetFold (Var v_be) (Var v_hacc) v_hacc2 v_v ?hbody) (Var v_hacc)"
+  have inner_eq: "(\<lambda>v b. veval (?E1(v_hacc := a, v_e := e, v_hacc2 := b, v_v := v)) ?hbody)
+      = (\<lambda>v b. if ?C e v then VSet (finsert (?g e v) (vset b)) else b)" for a e
+  proof (intro ext)
+    fix v b
+    have "veval (?E1(v_hacc := a, v_e := e, v_hacc2 := b, v_v := v)) (VOr (VEq (ListGet (Var v_e) (lit_nat 0)) (Var v_j)) (ut_check neg alc bec))
+        = veval (?E1(v_e := e, v_v := v)) (VOr (VEq (ListGet (Var v_e) (lit_nat 0)) (Var v_j)) (ut_check neg alc bec))"
+      by (rule veval_cong) (use vfv_ut_check[of neg alc bec] in auto)
+    moreover have "veval (?E1(v_hacc := a, v_e := e, v_hacc2 := b, v_v := v)) (ListGet (Var v_e) (lit_nat 0))
+        = veval (?E1(v_e := e)) (ListGet (Var v_e) (lit_nat 0))" by (simp add: Let_def)
+    ultimately show "veval (?E1(v_hacc := a, v_e := e, v_hacc2 := b, v_v := v)) ?hbody
+      = (if ?C e v then VSet (finsert (?g e v) (vset b)) else b)"
+      unfolding veval_If by simp
+  qed
+  have outer_eq: "(\<lambda>e a. veval (?E1(v_hacc := a, v_e := e)) ?ebody)
+      = (\<lambda>e a. if ?W e then (if ?G e = {||} then a else VSet (vset a |\<union>| ?G e)) else a)"
+  proof (intro ext)
+    fix e a
+    have w: "veval (?E1(v_hacc := a, v_e := e)) (window I (VSub (Var v_tau) (ListGet (Var v_e) (lit_nat 1))))
+        = veval (?E1(v_e := e)) (window I (VSub (Var v_tau) (ListGet (Var v_e) (lit_nat 1))))"
+      by (rule veval_cong) (auto dest!: subsetD[OF vfv_window])
+    have "veval (?E1(v_hacc := a, v_e := e)) (SetFold (Var v_be) (Var v_hacc) v_hacc2 v_v ?hbody)
+        = (if ffilter (?C e) ?BS = {||} then a else VSet (vset a |\<union>| ?G e))"
+      unfolding veval_SetFold inner_eq[of a e] by (simp add: vfold_insert_if_gen E)
+    then show "veval (?E1(v_hacc := a, v_e := e)) ?ebody
+      = (if ?W e then (if ?G e = {||} then a else VSet (vset a |\<union>| ?G e)) else a)"
+      unfolding veval_If w by simp
+  qed
+  have H1: "veval ?E1 (SetFold (Var v_pp) (Proj 3 (Var v_pv)) v_hacc v_e ?ebody)
+      = VSet (vset (enc_areg bec H) |\<union>| ffUnion (?G |`| ffilter ?W ?PPS))"
+  proof -
+    have e3: "veval ?E1 (Proj 3 (Var v_pv)) = VSet (vset (enc_areg bec H))" by (simp add: E enc_areg_def Let_def)
+    show ?thesis by (subst veval_SetFold) (unfold outer_eq e3, simp add: vfold_union_if)
+  qed
+  have Wk: "?W (enc_pend ts k) \<longleftrightarrow> mem (ts j - ts k) I" if "k \<in> pp" for k
+    by (rule window_pend[where ts = ts and j = j and k = k, OF _ _ tsk[OF that]]) (simp_all add: E)
+  have gk: "?g (enc_pend ts k) (enc_tuple bec w) = enc_anchor bec (k, w)" for k w
+    by (simp add: Let_def enc_anchor_prepend)
+  have Ck: "?C (enc_pend ts k) (enc_tuple bec w) \<longleftrightarrow> (k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg)"
+    if w: "w \<in> BJ" for k w
+  proof -
+    have dw: "dom w = set bec" "\<forall>x\<in>set bec. is_int (the (w x))" using wfb'[OF w] by simp_all
+    let ?E2 = "?E1(v_e := enc_pend ts k, v_v := enc_tuple bec w)"
+    have pr: "veval ?E2 (tuple_from v_v (map (idx bec) alc)) = enc_tuple alc w"
+      by (rule proj_enc_tuple[OF sub])
+    have l: "veval ?E2 (ListPrepend (ListGet (Var v_e) (lit_nat 0)) (tuple_from v_v (map (idx bec) alc))) = enc_anchor alc (k, w)"
+      using pr by (simp add: Let_def enc_anchor_prepend)
+    have mem: "veval ?E2 (SetContains (Proj 2 (Var v_pv))
+        (ListPrepend (ListGet (Var v_e) (lit_nat 0)) (tuple_from v_v (map (idx bec) alc)))) = VBool ((k, w |` set alc) \<in> A)"
+      unfolding veval_SetContains l using enc_areg_mem[OF wfA dw sub, of k] by (simp add: E Let_def)
+    show ?thesis
+    proof (cases neg)
+      case True
+      show ?thesis unfolding ut_check_def Let_def if_P[OF True] veval_VOr veval_VNot mem using True by (simp add: Let_def E)
+    next
+      case False
+      show ?thesis unfolding ut_check_def Let_def if_not_P[OF False] veval_VOr mem using False by (simp add: Let_def E)
+    qed
+  qed
+  have Gk: "fset (?G (enc_pend ts k)) = enc_anchor bec ` {(k, w) | w. w \<in> BJ \<and> (k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg)}"
+    if k: "k \<in> pp" for k
+  proof -
+    have F: "fset (ffilter (?C (enc_pend ts k)) ?BS) = enc_tuple bec ` {w \<in> BJ. k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg}"
+      by (rule ffilter_enc[OF vset_enc_rel[OF wfb]]) (rule Ck)
+    show ?thesis unfolding fimage.rep_eq F image_image gk by auto
+  qed
+  have h1_fset: "fset (vset (enc_areg bec H) |\<union>| ffUnion (?G |`| ffilter ?W ?PPS)) = enc_anchor bec ` h1"
+  proof -
+    have F: "fset (ffilter ?W ?PPS) = enc_pend ts ` {k \<in> pp. mem (ts j - ts k) I}"
+      by (rule ffilter_enc[OF fsPP]) (rule Wk)
+    have "fset (ffUnion (?G |`| ffilter ?W ?PPS)) = \<Union> (fset ` (?G ` fset (ffilter ?W ?PPS)))"
+      unfolding ffUnion.rep_eq by (subst fimage.rep_eq) (rule refl)
+    also have "\<dots> =
+        \<Union> ((\<lambda>k. enc_anchor bec ` {(k, w) | w. w \<in> BJ \<and> (k = j \<or> ((k, w |` set alc) \<in> A) \<noteq> neg)}) ` {k \<in> pp. mem (ts j - ts k) I})"
+      unfolding F image_image by (intro arg_cong[of _ _ Union] image_cong[OF refl] Gk) simp
+    finally show ?thesis unfolding union_fset vset_enc_areg[OF wfH] h1_def by auto
+  qed
+  have h1v: "VSet (vset (enc_areg bec H) |\<union>| ffUnion (?G |`| ffilter ?W ?PPS)) = enc_areg bec h1"
+    by (rule enc_areg_eqI[OF h1_fset])
+  let ?E3 = "?E1(v_h1 := enc_areg bec h1)"
+  \<comment> \<open>the alive register\<close>
+  have A1v: "veval ?E3 (ut_a_update neg rest) = veval (?E3(v_a1 := enc_areg alc A1)) rest \<or>
+      veval ?E3 (ut_a_update neg rest) = veval (?E3(v_akept := enc_areg alc {ku \<in> A. snd ku \<in> AJ}, v_a1 := enc_areg alc A1)) rest"
+    for rest
+  proof (cases neg)
+    case True
+    let ?g = "\<lambda>ep u. VList (veval (?E3(v_ep := ep)) (ListGet (Var v_ep) (lit_nat 0)) # vlist u)"
+    let ?G = "\<lambda>ep. ?g ep |`| ?AS"
+    let ?abody = "SetAdd (Var v_aacc2) (ListPrepend (ListGet (Var v_ep) (lit_nat 0)) (Var v_u))"
+    have inner: "(\<lambda>u b. veval (?E3(v_aacc := a, v_ep := ep, v_aacc2 := b, v_u := u)) ?abody)
+        = (\<lambda>u b. VSet (finsert (?g ep u) (vset b)))" for a ep
+      by (intro ext) (simp add: Let_def)
+    have outer: "(\<lambda>ep a. veval (?E3(v_aacc := a, v_ep := ep)) (SetFold (Var v_al) (Var v_aacc) v_aacc2 v_u ?abody))
+        = (\<lambda>ep a. if ?G ep = {||} then a else VSet (vset a |\<union>| ?G ep))"
+      by (intro ext) (unfold veval_SetFold inner, simp add: vfold_insert_gen E)
+    have e2: "veval ?E3 (Proj 2 (Var v_pv)) = VSet (vset (enc_areg alc A))" by (simp add: E enc_areg_def Let_def)
+    have pp3: "veval ?E3 (Var v_pp) = enc_pends ts pp" by simp
+    have fold: "veval ?E3 (SetFold (Var v_pp) (Proj 2 (Var v_pv)) v_aacc v_ep (SetFold (Var v_al) (Var v_aacc) v_aacc2 v_u ?abody))
+        = VSet (vset (enc_areg alc A) |\<union>| ffUnion (?G |`| ?PPS))"
+      by (subst veval_SetFold) (unfold outer e2 pp3 vset.simps, rule vfold_union_gen)
+    have Gk': "fset (?G (enc_pend ts k)) = (\<lambda>u. enc_anchor alc (k, u)) ` AJ" for k
+      unfolding fimage.rep_eq vset_enc_rel[OF wfa] image_image by (simp add: Let_def enc_anchor_prepend)
+    have "fset (vset (enc_areg alc A) |\<union>| ffUnion (?G |`| ?PPS)) = enc_anchor alc ` A1"
+    proof -
+      have "fset (ffUnion (?G |`| ?PPS)) = \<Union> (fset ` (?G ` fset ?PPS))"
+        unfolding ffUnion.rep_eq by (subst fimage.rep_eq) (rule refl)
+      also have "\<dots> = \<Union> ((\<lambda>k. (\<lambda>u. enc_anchor alc (k, u)) ` AJ) ` pp)"
+        unfolding fsPP image_image by (intro arg_cong[of _ _ Union] image_cong[OF refl] Gk')
+      finally show ?thesis unfolding union_fset vset_enc_areg[OF wfA] A1_def using True by auto
+    qed
+    then have a1v: "VSet (vset (enc_areg alc A) |\<union>| ffUnion (?G |`| ?PPS)) = enc_areg alc A1"
+      by (rule enc_areg_eqI)
+    show ?thesis unfolding ut_a_update_def if_P[OF True] by (intro disjI1 veval_Let_val) (simp only: fold a1v)
+  next
+    case False
+    let ?P = "\<lambda>ea. VList (tl (vlist ea)) |\<in>| ?AS"
+    let ?kbody = "If (SetContains (Var v_al) (ListTail (Var v_ea))) (SetAdd (Var v_aacc) (Var v_ea)) (Var v_aacc)"
+    have kept_eq: "(\<lambda>ea a. veval (?E3(v_aacc := a, v_ea := ea)) ?kbody) = (\<lambda>ea a. if ?P ea then VSet (finsert ea (vset a)) else a)"
+      by (intro ext) (simp add: E)
+    have e2: "veval ?E3 (Proj 2 (Var v_pv)) = VSet (vset (enc_areg alc A))" by (simp add: E enc_areg_def Let_def)
+    have kept: "veval ?E3 (SetFold (Proj 2 (Var v_pv)) empty_set v_aacc v_ea ?kbody)
+        = VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?P (vset (enc_areg alc A)))"
+      by (subst veval_SetFold) (unfold kept_eq e2 veval_Lit vset.simps, rule vfold_insert_if)
+    have Pk: "?P (enc_anchor alc e) \<longleftrightarrow> snd e \<in> AJ" if e: "e \<in> A" for e
+    proof -
+      have du: "dom (snd e) = set alc" "\<forall>x\<in>set alc. is_int (the (snd e x))" using wfA'[OF e] by simp_all
+      show ?thesis using enc_rel_mem_wf[OF wfa du] by simp
+    qed
+    let ?K = "{ku \<in> A. snd ku \<in> AJ}"
+    have keptS: "fset (ffilter ?P (vset (enc_areg alc A))) = enc_anchor alc ` ?K"
+      by (rule ffilter_enc[OF vset_enc_areg[OF wfA]]) (rule Pk)
+    have keptv: "VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?P (vset (enc_areg alc A))) = enc_areg alc ?K"
+      unfolding VSet_id_img by (rule enc_areg_eqI[OF keptS])
+    let ?E4 = "?E3(v_akept := enc_areg alc ?K)"
+    let ?g = "\<lambda>u. VList (VInt (int j) # vlist u)"
+    have add_eq: "(\<lambda>u b. veval (?E4(v_aacc2 := b, v_u := u)) (SetAdd (Var v_aacc2) (ListPrepend (Var v_j) (Var v_u))))
+        = (\<lambda>u b. VSet (finsert (?g u) (vset b)))" by (intro ext) (simp add: E)
+    have wfK: "wf_areg alc ?K" by (rule wf_areg_subset[OF wfA]) auto
+    have a1: "veval ?E4 (SetFold (Var v_al) (Var v_akept) v_aacc2 v_u (SetAdd (Var v_aacc2) (ListPrepend (Var v_j) (Var v_u))))
+        = VSet (vset (enc_areg alc ?K) |\<union>| ?g |`| ?AS)"
+    proof -
+      have ak: "veval ?E4 (Var v_akept) = VSet (vset (enc_areg alc ?K))" by (simp add: enc_areg_def)
+      have al: "veval ?E4 (Var v_al) = enc_rel alc AJ" by (simp add: E)
+      show ?thesis by (subst veval_SetFold) (unfold add_eq ak al, rule vfold_insert)
+    qed
+    have "fset (vset (enc_areg alc ?K) |\<union>| ?g |`| ?AS) = enc_anchor alc ` A1"
+      unfolding union_fset fimage.rep_eq vset_enc_rel[OF wfa] vset_enc_areg[OF wfK] image_image A1_def using False
+      by (auto simp: enc_anchor_prepend)
+    then have a1v: "VSet (vset (enc_areg alc ?K) |\<union>| ?g |`| ?AS) = enc_areg alc A1"
+      by (rule enc_areg_eqI)
+    have "veval ?E3 (ut_a_update neg rest) = veval ?E4 (Let v_a1 (SetFold (Var v_al) (Var v_akept) v_aacc2 v_u
+        (SetAdd (Var v_aacc2) (ListPrepend (Var v_j) (Var v_u)))) rest)"
+      unfolding ut_a_update_def if_not_P[OF False] by (rule veval_Let_val) (simp only: kept keptv)
+    also have "\<dots> = veval (?E4(v_a1 := enc_areg alc A1)) rest" by (rule veval_Let_val) (simp only: a1 a1v)
+    finally show ?thesis by (intro disjI2)
+  qed
+  \<comment> \<open>closing, emission, and the new state, for either shape of the environment\<close>
+  let ?cbody = "If (closes I (VSub (Var v_tau) (ListGet (Var v_e2) (lit_nat 1))))
+            (SetAdd (Var v_cacc) (list_expr [ListGet (Var v_e2) (lit_nat 0)])) (Var v_cacc)"
+  let ?ebody' = "If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e3) (lit_nat 0)]))
+            (SetAdd (Var v_eacc) (Var v_e3)) (Var v_eacc)"
+  let ?pbody = "If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e4) (lit_nat 0)]))
+            (Var v_pacc) (SetAdd (Var v_pacc) (Var v_e4))"
+  let ?nbody = "If (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e5) (lit_nat 0)]))
+            (Var v_kacc) (SetAdd (Var v_kacc) (Var v_e5))"
+  have rest: "veval (E' :: venv) (Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody)
+    (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+    (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+    (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+    (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])))))
+    = VTuple [enc_pends ts (pp - cl), enc_areg alc {ku \<in> A1. fst ku \<notin> cl},
+               enc_areg bec {kw \<in> h1. fst kw \<notin> cl}, enc_areg bec {kw \<in> h1. fst kw \<in> cl}]"
+    if E': "E' v_tau = VInt (int (ts j))" "E' v_pp = enc_pends ts pp" "E' v_h1 = enc_areg bec h1" "E' v_a1 = enc_areg alc A1"
+    for E'
+  proof -
+    let ?Cl = "\<lambda>e. vbool (veval (E'(v_e2 := e)) (closes I (VSub (Var v_tau) (ListGet (Var v_e2) (lit_nat 1)))))"
+    let ?tg = "\<lambda>e. VList [veval (E'(v_e2 := e)) (ListGet (Var v_e2) (lit_nat 0))]"
+    have cl_eq: "(\<lambda>e a. veval (E'(v_cacc := a, v_e2 := e)) ?cbody) = (\<lambda>e a. if ?Cl e then VSet (finsert (?tg e) (vset a)) else a)"
+    proof (intro ext)
+      fix e a
+      have "veval (E'(v_cacc := a, v_e2 := e)) (closes I (VSub (Var v_tau) (ListGet (Var v_e2) (lit_nat 1))))
+          = veval (E'(v_e2 := e)) (closes I (VSub (Var v_tau) (ListGet (Var v_e2) (lit_nat 1))))"
+        by (rule veval_cong) (auto dest!: subsetD[OF vfv_closes])
+      then show "veval (E'(v_cacc := a, v_e2 := e)) ?cbody = (if ?Cl e then VSet (finsert (?tg e) (vset a)) else a)"
+        unfolding veval_If by (simp add: Let_def)
+    qed
+    have clv: "veval E' (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody) = VSet (?tg |`| ffilter ?Cl ?PPS)"
+      by (subst veval_SetFold) (unfold cl_eq veval_Lit, simp add: vfold_insert_if E')
+    have Clk: "?Cl (enc_pend ts k) \<longleftrightarrow> \<not> t_within I (ts j) (ts k)" if "k \<in> pp" for k
+      by (rule closes_pend[where ts = ts and j = j and k = k, OF r _ _ tsk[OF that]]) (simp_all add: E')
+    have tgk: "?tg (enc_pend ts k) = enc_tag k" for k by (simp add: Let_def enc_tag_def)
+    have clS: "fset (?tg |`| ffilter ?Cl ?PPS) = enc_tag ` cl"
+    proof -
+      have F: "fset (ffilter ?Cl ?PPS) = enc_pend ts ` cl" unfolding cl_def by (rule ffilter_enc[OF fsPP]) (rule Clk)
+      show ?thesis unfolding fimage.rep_eq F image_image tgk by simp
+    qed
+    let ?CL = "VSet (?tg |`| ffilter ?Cl ?PPS)"
+    have CLmem: "enc_tag k |\<in>| vset ?CL \<longleftrightarrow> k \<in> cl" for k unfolding vset.simps clS by auto
+    let ?E5 = "E'(v_closedt := ?CL)"
+    \<comment> \<open>emitted set\<close>
+    let ?Em = "\<lambda>e. vbool (veval (?E5(v_e3 := e)) (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e3) (lit_nat 0)])))"
+    have em_eq: "(\<lambda>e a. veval (?E5(v_eacc := a, v_e3 := e)) ?ebody') = (\<lambda>e a. if ?Em e then VSet (finsert e (vset a)) else a)"
+      by (intro ext) (simp add: Let_def)
+    have emv: "veval ?E5 (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+        = VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?Em (vset (enc_areg bec h1)))"
+      by (subst veval_SetFold) (unfold em_eq veval_Lit, simp add: vfold_insert_if E')
+    have Emk: "?Em (enc_anchor bec e) \<longleftrightarrow> fst e \<in> cl" for e
+      using CLmem[of "fst e"] by (simp add: Let_def enc_tag_def)
+    have emS: "fset (ffilter ?Em (vset (enc_areg bec h1))) = enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}"
+      by (rule ffilter_enc[OF vset_enc_areg[OF wfh1]]) (rule Emk)
+    have emv': "VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?Em (vset (enc_areg bec h1))) = enc_areg bec {kw \<in> h1. fst kw \<in> cl}"
+      unfolding VSet_id_img by (rule enc_areg_eqI[OF emS])
+    \<comment> \<open>new pending anchors\<close>
+    let ?Pn = "\<lambda>e. \<not> vbool (veval (?E5(v_e4 := e)) (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e4) (lit_nat 0)])))"
+    let ?E6 = "?E5(v_emitset := enc_areg bec {kw \<in> h1. fst kw \<in> cl})"
+    have pn_eq: "(\<lambda>e a. veval (?E6(v_pacc := a, v_e4 := e)) ?pbody) = (\<lambda>e a. if ?Pn e then VSet (finsert e (vset a)) else a)"
+      by (intro ext) (simp add: Let_def)
+    have pnv: "veval ?E6 (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody) = VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?Pn ?PPS)"
+      by (subst veval_SetFold) (unfold pn_eq veval_Lit, simp add: vfold_insert_if E')
+    have Pnk: "?Pn (enc_pend ts k) \<longleftrightarrow> k \<notin> cl" for k
+      using CLmem[of k] by (simp add: Let_def enc_tag_def)
+    have pnS: "fset (ffilter ?Pn ?PPS) = enc_pend ts ` {k \<in> pp. k \<notin> cl}" by (rule ffilter_enc[OF fsPP]) (rule Pnk)
+    have pnv': "VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?Pn ?PPS) = enc_pends ts (pp - cl)"
+    proof -
+      have eq: "{k \<in> pp. k \<notin> cl} = pp - cl" by auto
+      show ?thesis unfolding VSet_id_img by (rule enc_pends_eqI) (simp only: pnS eq)
+    qed
+    \<comment> \<open>new alive register\<close>
+    let ?An = "\<lambda>e. \<not> vbool (veval (?E5(v_e5 := e)) (SetContains (Var v_closedt) (list_expr [ListGet (Var v_e5) (lit_nat 0)])))"
+    let ?E7 = "?E6(v_pnew := enc_pends ts (pp - cl))"
+    have an_eq: "(\<lambda>e a. veval (?E7(v_kacc := a, v_e5 := e)) ?nbody) = (\<lambda>e a. if ?An e then VSet (finsert e (vset a)) else a)"
+      by (intro ext) (simp add: Let_def)
+    have anv: "veval ?E7 (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+        = VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?An (vset (enc_areg alc A1)))"
+      by (subst veval_SetFold) (unfold an_eq veval_Lit, simp add: vfold_insert_if E')
+    have Ank: "?An (enc_anchor alc e) \<longleftrightarrow> fst e \<notin> cl" for e
+      using CLmem[of "fst e"] by (simp add: Let_def enc_tag_def)
+    have anS: "fset (ffilter ?An (vset (enc_areg alc A1))) = enc_anchor alc ` {ku \<in> A1. fst ku \<notin> cl}"
+      by (rule ffilter_enc[OF vset_enc_areg[OF wfA1]]) (rule Ank)
+    have anv': "VSet ({||} |\<union>| (\<lambda>v. v) |`| ffilter ?An (vset (enc_areg alc A1))) = enc_areg alc {ku \<in> A1. fst ku \<notin> cl}"
+      unfolding VSet_id_img by (rule enc_areg_eqI[OF anS])
+    \<comment> \<open>the residual hits\<close>
+    have wfh1c: "wf_areg bec {kw \<in> h1. fst kw \<in> cl}" by (rule wf_areg_subset[OF wfh1]) auto
+    have minus: "VSet (vset (enc_areg bec h1) |-| vset (enc_areg bec {kw \<in> h1. fst kw \<in> cl})) = enc_areg bec {kw \<in> h1. fst kw \<notin> cl}"
+    proof -
+      have "fset (vset (enc_areg bec h1) |-| vset (enc_areg bec {kw \<in> h1. fst kw \<in> cl}))
+          = enc_anchor bec ` h1 - enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}"
+        unfolding minus_fset vset_enc_areg[OF wfh1] vset_enc_areg[OF wfh1c] by blast
+      also have "\<dots> = enc_anchor bec ` {kw \<in> h1. fst kw \<notin> cl}"
+      proof (intro set_eqI iffI)
+        fix x assume "x \<in> enc_anchor bec ` h1 - enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}"
+        then obtain e where e: "e \<in> h1" "x = enc_anchor bec e" "x \<notin> enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}" by blast
+        then have "fst e \<notin> cl" by blast
+        then show "x \<in> enc_anchor bec ` {kw \<in> h1. fst kw \<notin> cl}" using e by blast
+      next
+        fix x assume "x \<in> enc_anchor bec ` {kw \<in> h1. fst kw \<notin> cl}"
+        then obtain e where e: "e \<in> h1" "fst e \<notin> cl" "x = enc_anchor bec e" by blast
+        have "x \<notin> enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}"
+        proof
+          assume "x \<in> enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}"
+          then obtain e' where e': "e' \<in> h1" "fst e' \<in> cl" "x = enc_anchor bec e'" by blast
+          note wfh1' = bspec[OF wfh1[unfolded wf_areg_def, THEN conjunct2]]
+          have de: "dom (snd e) = set bec" "\<forall>x\<in>set bec. is_int (the (snd e x))" using wfh1'[OF e(1)] by simp_all
+          have de': "dom (snd e') = set bec" "\<forall>x\<in>set bec. is_int (the (snd e' x))" using wfh1'[OF e'(1)] by simp_all
+          have "fst e = fst e' \<and> snd e = snd e'"
+            by (rule enc_anchor_inj[OF de(1) de(2) de'(1) de'(2)]) (use e(3) e'(3) in simp)
+          then show False using e(2) e'(2) by simp
+        qed
+        then show "x \<in> enc_anchor bec ` h1 - enc_anchor bec ` {kw \<in> h1. fst kw \<in> cl}" using e by blast
+      qed
+      finally show ?thesis by (rule enc_areg_eqI)
+    qed
+    have "veval E' (Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody)
+      (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+      (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+      (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+      (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])))))
+      = veval ?E5 (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+      (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+      (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+      (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset]))))"
+      by (rule veval_Let_val) (rule clv)
+    also have "\<dots> = veval (?E5(v_emitset := enc_areg bec {kw \<in> h1. fst kw \<in> cl}))
+      (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+      (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+      (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])))"
+      by (rule veval_Let_val) (simp only: emv emv')
+    also have "\<dots> = veval (?E5(v_emitset := enc_areg bec {kw \<in> h1. fst kw \<in> cl}, v_pnew := enc_pends ts (pp - cl)))
+      (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+      (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset]))"
+      by (rule veval_Let_val) (simp only: pnv pnv')
+    also have "\<dots> = veval (?E5(v_emitset := enc_areg bec {kw \<in> h1. fst kw \<in> cl}, v_pnew := enc_pends ts (pp - cl),
+        v_anew := enc_areg alc {ku \<in> A1. fst ku \<notin> cl}))
+      (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])"
+      by (rule veval_Let_val) (simp only: anv anv')
+    also have "\<dots> = VTuple [enc_pends ts (pp - cl), enc_areg alc {ku \<in> A1. fst ku \<notin> cl},
+               enc_areg bec {kw \<in> h1. fst kw \<notin> cl}, enc_areg bec {kw \<in> h1. fst kw \<in> cl}]"
+      by (simp add: E' minus)
+    finally show ?thesis .
+  qed
+  have "veval E (ut_body neg I alc bec) = veval ?E1 (Let v_h1 (SetFold (Var v_pp) (Proj 3 (Var v_pv)) v_hacc v_e ?ebody)
+     (ut_a_update neg (Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody)
+    (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+    (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+    (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+    (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset])))))))"
+    unfolding ut_body_def by (rule veval_Let_val) (rule ppv)
+  also have "\<dots> = veval ?E3 (ut_a_update neg (Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody)
+    (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+    (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+    (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+    (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset]))))))"
+    by (rule veval_Let_val) (simp only: H1 h1v)
+  also have "\<dots> = VTuple [enc_pends ts (pp - cl), enc_areg alc {ku \<in> A1. fst ku \<notin> cl},
+               enc_areg bec {kw \<in> h1. fst kw \<notin> cl}, enc_areg bec {kw \<in> h1. fst kw \<in> cl}]"
+  proof -
+    let ?rest = "Let v_closedt (SetFold (Var v_pp) empty_set v_cacc v_e2 ?cbody)
+    (Let v_emitset (SetFold (Var v_h1) empty_set v_eacc v_e3 ?ebody')
+    (Let v_pnew (SetFold (Var v_pp) empty_set v_pacc v_e4 ?pbody)
+    (Let v_anew (SetFold (Var v_a1) empty_set v_kacc v_e5 ?nbody)
+    (Tup [Var v_pnew, Var v_anew, SetMinus (Var v_h1) (Var v_emitset), Var v_emitset]))))"
+    obtain E'' where A1E: "veval ?E3 (ut_a_update neg ?rest) = veval E'' ?rest"
+      and E'': "E'' v_tau = VInt (int (ts j))" "E'' v_pp = enc_pends ts pp" "E'' v_h1 = enc_areg bec h1" "E'' v_a1 = enc_areg alc A1"
+      using A1v[of ?rest]
+    proof (elim disjE)
+      assume h: "veval ?E3 (ut_a_update neg ?rest) = veval (?E3(v_a1 := enc_areg alc A1)) ?rest"
+      show thesis by (rule that[OF h]) (simp_all add: E)
+    next
+      assume h: "veval ?E3 (ut_a_update neg ?rest) = veval (?E3(v_akept := enc_areg alc {ku \<in> A. snd ku \<in> AJ}, v_a1 := enc_areg alc A1)) ?rest"
+      show thesis by (rule that[OF h]) (simp_all add: E)
+    qed
+    show ?thesis unfolding A1E by (rule rest[OF E''])
+  qed
+  finally show ?thesis unfolding Let_def pp_def h1_def A1_def cl_def .
+qed
+
+
+subsection \<open>compile_until_root: the state machine\<close>
+
+lemma t_ut_step_conv:
+  "t_ut_step neg X I ts a b j (P, A, H) = (let pp = insert j P;
+      h1 = H \<union> {(k, w) | k w. k \<in> pp \<and> mem (ts j - ts k) I \<and> w \<in> b j \<and> (k = j \<or> ((k, w |` X) \<in> A) \<noteq> neg)};
+      A1 = (if neg then A \<union> {(k, u) | k u. k \<in> pp \<and> u \<in> a j} else {ku \<in> A. snd ku \<in> a j} \<union> Pair j ` a j);
+      cl = {k \<in> pp. \<not> t_within I (ts j) (ts k)}
+    in ((pp - cl, {ku \<in> A1. fst ku \<notin> cl}, {kw \<in> h1. fst kw \<notin> cl}), {kw \<in> h1. fst kw \<in> cl}))"
+  by (simp add: t_ut_step_def Let_def)
+
+lemma wf_areg_Un:
+  assumes "wf_areg cs A" "wf_areg cs B"
+  shows "wf_areg cs (A \<union> B)"
+proof -
+  have "dom (snd e) = set cs \<and> (\<forall>x\<in>set cs. is_int (the (snd e x)))" if "e \<in> A \<union> B" for e
+    using that assms unfolding wf_areg_def by blast
+  then show ?thesis using assms unfolding wf_areg_def by (intro conjI ballI) auto
+qed
+
+lemma wf_areg_pairs:
+  assumes "finite K" "wf_rel cs R"
+  shows "wf_areg cs {(k, u) | k u. k \<in> K \<and> u \<in> R}"
+proof -
+  have "{(k, u) | k u. k \<in> K \<and> u \<in> R} = K \<times> R" by auto
+  then show ?thesis using assms unfolding wf_areg_def wf_rel_def by auto
+qed
+
+lemma t_ut_step_wf:
+  assumes finP: "finite P" and Pj: "\<forall>k\<in>P. k \<le> j"
+    and wfA: "wf_areg alc A" and wfH: "wf_areg bec H"
+    and wfa: "wf_rel alc (a j)" and wfb: "wf_rel bec (b j)"
+  shows "finite (fst (fst (t_ut_step neg X I ts a b j (P, A, H)))) \<and>
+    (\<forall>k \<in> fst (fst (t_ut_step neg X I ts a b j (P, A, H))). k \<le> j) \<and>
+    wf_areg alc (fst (snd (fst (t_ut_step neg X I ts a b j (P, A, H))))) \<and>
+    wf_areg bec (snd (snd (fst (t_ut_step neg X I ts a b j (P, A, H))))) \<and>
+    wf_areg bec (snd (t_ut_step neg X I ts a b j (P, A, H)))"
+proof -
+  let ?pp = "insert j P"
+  let ?h1 = "H \<union> {(k, w) | k w. k \<in> ?pp \<and> mem (ts j - ts k) I \<and> w \<in> b j \<and> (k = j \<or> ((k, w |` X) \<in> A) \<noteq> neg)}"
+  let ?A1 = "if neg then A \<union> {(k, u) | k u. k \<in> ?pp \<and> u \<in> a j} else {ku \<in> A. snd ku \<in> a j} \<union> Pair j ` a j"
+  let ?cl = "{k \<in> ?pp. \<not> t_within I (ts j) (ts k)}"
+  have finpp: "finite ?pp" using finP by simp
+  have wfh1: "wf_areg bec ?h1"
+    by (rule wf_areg_Un[OF wfH wf_areg_subset[OF wf_areg_pairs[OF finpp wfb]]]) auto
+  have wfpj: "wf_areg alc (Pair j ` a j)"
+  proof -
+    have "Pair j ` a j = {(k, u) | k u. k \<in> {j} \<and> u \<in> a j}" by auto
+    then show ?thesis using wf_areg_pairs[OF _ wfa, of "{j}"] by simp
+  qed
+  have wfA1: "wf_areg alc ?A1"
+  proof (cases neg)
+    case True
+    have "wf_areg alc (A \<union> {(k, u) | k u. k \<in> ?pp \<and> u \<in> a j})"
+      by (rule wf_areg_Un[OF wfA wf_areg_pairs[OF finpp wfa]])
+    then show ?thesis using True by simp
+  next
+    case False
+    have "wf_areg alc {ku \<in> A. snd ku \<in> a j}" by (rule wf_areg_subset[OF wfA]) auto
+    from wf_areg_Un[OF this wfpj] show ?thesis using False by simp
+  qed
+  have c1: "finite (?pp - ?cl)" using finpp by simp
+  have c2: "\<forall>k \<in> ?pp - ?cl. k \<le> j" using Pj by auto
+  have c3: "wf_areg alc {ku \<in> ?A1. fst ku \<notin> ?cl}" by (rule wf_areg_subset[OF wfA1]) auto
+  have c4: "wf_areg bec {kw \<in> ?h1. fst kw \<notin> ?cl}" by (rule wf_areg_subset[OF wfh1]) auto
+  have c5: "wf_areg bec {kw \<in> ?h1. fst kw \<in> ?cl}" by (rule wf_areg_subset[OF wfh1]) auto
+  show ?thesis unfolding t_ut_step_conv Let_def fst_conv snd_conv
+    by (intro conjI c1 c2 c3 c4 c5)
+qed
+
+lemma t_ut_st_wf:
+  assumes wfa: "\<And>t. wf_rel alc (a t)" and wfb: "\<And>t. wf_rel bec (b t)"
+  shows "finite (fst (fst (t_ut_st neg X I ts a b j))) \<and> (\<forall>k \<in> fst (fst (t_ut_st neg X I ts a b j)). k \<le> j) \<and>
+    wf_areg alc (fst (snd (fst (t_ut_st neg X I ts a b j)))) \<and> wf_areg bec (snd (snd (fst (t_ut_st neg X I ts a b j)))) \<and>
+    wf_areg bec (snd (t_ut_st neg X I ts a b j))"
+proof (induct j)
+  case 0
+  show ?case unfolding t_ut_st.simps
+    by (rule t_ut_step_wf[OF _ _ wf_areg_empty wf_areg_empty wfa wfb]) simp_all
+next
+  case (Suc j)
+  obtain P A H where st: "fst (t_ut_st neg X I ts a b j) = (P, A, H)" by (cases "fst (t_ut_st neg X I ts a b j)")
+  have "finite P" "\<forall>k\<in>P. k \<le> Suc j" "wf_areg alc A" "wf_areg bec H" using Suc unfolding st by auto
+  then show ?case unfolding t_ut_st.simps st by (rule t_ut_step_wf[OF _ _ _ _ wfa wfb])
+qed
+
+context compiled
+begin
+
+lemma comp_ut_root_sem:
+  assumes a: "good al alc \<alpha>" and b: "good be bec \<beta>"
+    and wfa: "\<And>t. wf_rel alc (tsl \<sigma> \<alpha> t)" and wfb: "\<And>t. wf_rel bec (tsl \<sigma> \<beta> t)"
+    and sub: "set alc \<subseteq> set bec" and r: "right I = enat r"
+    and eof: "mf_eof \<in> set (tins S)"
+    and Dtp: "tp_def \<in> set (tdefs S)" and D: "set (ut_root_defs neg I al alc be bec) \<subseteq> set (tdefs S)"
+  shows "\<rho> mf_frf t = Some (enc_areg bec (t_ut_root neg (set alc) I (\<tau> \<sigma>) (tsl \<sigma> \<alpha>) (tsl \<sigma> \<beta>) t))"
+proof -
+  let ?a = "tsl \<sigma> \<alpha>" and ?b = "tsl \<sigma> \<beta>"
+  let ?ST = "t_ut_st neg (set alc) I (\<tau> \<sigma>) ?a ?b"
+  let ?enc = "\<lambda>j. VTuple [enc_pends (\<tau> \<sigma>) (fst (fst (?ST j))), enc_areg alc (fst (snd (fst (?ST j)))),
+     enc_areg bec (snd (snd (fst (?ST j)))), enc_areg bec (snd (?ST j))]"
+  have D1: "(mf_fr_prev, SMerge (SLast (SRef mf_fr_st) (SRef mf_ts))
+        (SConst (Tup [empty_set, empty_set, empty_set, empty_set]) (SRef mf_ts))) \<in> set (tdefs S)"
+    and D2: "(mf_fr_st, SLift [SRef mf_fr_prev, SRef al, SRef be, SRef mf_ts, SRef mf_tp] [v_pv, v_al, v_be, v_tau, v_j]
+        (ut_body neg I alc bec)) \<in> set (tdefs S)"
+    and D3: "(mf_fr, SLift [SRef mf_fr_st] [v_t] (Proj 4 (Var v_t))) \<in> set (tdefs S)"
+    and D4: "(mf_fr_flush, SLift [SLast (SRef mf_fr_st) (SRef mf_eof)] [v_t] (Proj 3 (Var v_t))) \<in> set (tdefs S)"
+    and D5: "(mf_frf, SMerge (SRef mf_fr) (SRef mf_fr_flush)) \<in> set (tdefs S)"
+    using D unfolding ut_root_defs_def by auto
+  have tp: "\<rho> mf_tp j = Some (VInt (int j))" for j by (rule \<rho>_tp[OF Dtp])
+  have wfst: "finite (fst (fst (?ST j))) \<and> (\<forall>k \<in> fst (fst (?ST j)). k \<le> j) \<and>
+      wf_areg alc (fst (snd (fst (?ST j)))) \<and> wf_areg bec (snd (snd (fst (?ST j)))) \<and> wf_areg bec (snd (?ST j))" for j
+    by (rule t_ut_st_wf[OF wfa wfb])
+  have step: "\<rho> mf_fr_st j = Some (?enc j)" if ih: "j = 0 \<or> \<rho> mf_fr_st (j - 1) = Some (?enc (j - 1))" for j
+  proof -
+    define P0 where "P0 = (if j = 0 then {} else fst (fst (?ST (j - 1))))"
+    define A0 where "A0 = (if j = 0 then {} else fst (snd (fst (?ST (j - 1)))))"
+    define H0 where "H0 = (if j = 0 then {} else snd (snd (fst (?ST (j - 1)))))"
+    define X0 where "X0 = (if j = 0 then VSet {||} else enc_areg bec (snd (?ST (j - 1))))"
+    have pv: "\<rho> mf_fr_prev j = Some (VTuple [enc_pends (\<tau> \<sigma>) P0, enc_areg alc A0, enc_areg bec H0, X0])"
+    proof -
+      have "\<rho> mf_fr_prev j = seval \<rho> (SMerge (SLast (SRef mf_fr_st) (SRef mf_ts))
+          (SConst (Tup [empty_set, empty_set, empty_set, empty_set]) (SRef mf_ts))) j"
+        using model_def[OF model D1] by simp
+      also have "\<dots> = (if j = 0 then seval \<rho> (SConst (Tup [empty_set, empty_set, empty_set, empty_set]) (SRef mf_ts)) 0
+          else \<rho> mf_fr_st (j - 1))"
+        by (rule seval_last_merge_pt[where \<rho> = \<rho> and x = mf_fr_st, OF ticks_ts]) (use ih in auto)
+      also have "\<dots> = Some (VTuple [enc_pends (\<tau> \<sigma>) P0, enc_areg alc A0, enc_areg bec H0, X0])"
+        using ih unfolding P0_def A0_def H0_def X0_def by (auto simp: enc_pends_empty enc_areg_empty)
+      finally show ?thesis .
+    qed
+    have wf0: "finite P0" "\<forall>k\<in>P0. k \<le> j" "wf_areg alc A0" "wf_areg bec H0"
+      using wfst[of "j - 1"] unfolding P0_def A0_def H0_def by (auto simp: wf_areg_empty)
+    have st: "?ST j = t_ut_step neg (set alc) I (\<tau> \<sigma>) ?a ?b j (P0, A0, H0)"
+    proof (cases j)
+      case 0 then show ?thesis by (simp add: P0_def A0_def H0_def)
+    next
+      case (Suc i) then show ?thesis by (simp add: P0_def A0_def H0_def)
+    qed
+    let ?E = "cenv(v_j := VInt (int j), v_tau := VInt (int (\<tau> \<sigma> j)), v_be := enc_rel bec (?b j),
+       v_al := enc_rel alc (?a j), v_pv := VTuple [enc_pends (\<tau> \<sigma>) P0, enc_areg alc A0, enc_areg bec H0, X0])"
+    have "\<rho> mf_fr_st j = seval \<rho> (SLift [SRef mf_fr_prev, SRef al, SRef be, SRef mf_ts, SRef mf_tp]
+        [v_pv, v_al, v_be, v_tau, v_j] (ut_body neg I alc bec)) j"
+      using model_def[OF model D2] by simp
+    also have "\<dots> = Some (veval ?E (ut_body neg I alc bec))"
+      by (rule seval_SLift5_pt) (simp_all add: pv a[unfolded good_def] b[unfolded good_def] tp)
+    also have "veval ?E (ut_body neg I alc bec) = ?enc j"
+      unfolding st t_ut_step_conv Let_def fst_conv snd_conv
+      by (rule ut_body_sem[OF _ r wf0 wfa wfb sub, unfolded Let_def]) simp_all
+    finally show ?thesis .
+  qed
+  have st: "\<rho> mf_fr_st j = Some (?enc j)" for j
+  proof (induct j)
+    case 0 show ?case by (rule step) simp
+  next
+    case (Suc j) show ?case by (rule step) (use Suc in simp)
+  qed
+  have fr: "\<rho> mf_fr t = Some (enc_areg bec (snd (?ST t)))"
+  proof -
+    have "\<rho> mf_fr t = seval \<rho> (SLift [SRef mf_fr_st] [v_t] (Proj 4 (Var v_t))) t" using model_def[OF model D3] by simp
+    also have "\<dots> = Some (veval (cenv(v_t := ?enc t)) (Proj 4 (Var v_t)))" by (rule seval_SLift1_pt) (simp add: st)
+    also have "\<dots> = Some (enc_areg bec (snd (?ST t)))" by simp
+    finally show ?thesis .
+  qed
+  have flush: "\<rho> mf_fr_flush t = None"
+    using model_def[OF model D4] by (simp add: \<rho>_eof[OF eof] Let_def)
+  have "\<rho> mf_frf t = seval \<rho> (SMerge (SRef mf_fr) (SRef mf_fr_flush)) t" using model_def[OF model D5] by simp
+  also have "\<dots> = Some (enc_areg bec (snd (?ST t)))" by (simp add: fr flush)
+  finally show ?thesis by (simp add: t_ut_root_def)
+qed
+
+end
+
+
+subsection \<open>The existential prefix of a policy\<close>
+
+lemma peel_not_exists: "peel \<phi> = (n, core) \<Longrightarrow> \<forall>\<psi>. core \<noteq> Formula.Exists \<psi>"
+  by (induct \<phi> arbitrary: n rule: peel.induct) (auto simp: Let_def split: prod.splits)
+
+lemma peel_tsafe_root: "peel \<phi> = (n, core) \<Longrightarrow> tsafe_root \<phi> \<Longrightarrow> tsafe_root core"
+  by (induct \<phi> arbitrary: n rule: peel.induct) (auto simp: Let_def split: prod.splits)
+
+lemma peel_int_consts: "peel \<phi> = (n, core) \<Longrightarrow> int_consts \<phi> = int_consts core"
+  by (induct \<phi> arbitrary: n rule: peel.induct) (auto simp: Let_def split: prod.splits)
+
+lemma peel_pnames: "peel \<phi> = (n, core) \<Longrightarrow> pnames \<phi> = pnames core"
+  by (induct \<phi> arbitrary: n rule: peel.induct) (auto simp: Let_def split: prod.splits)
+
+lemma peel_t_dec: "peel \<phi> = (n, core) \<Longrightarrow> t_dec \<sigma> \<phi> k = t_dec \<sigma> core k"
+  by (induct \<phi> arbitrary: n rule: peel.induct) (auto simp: Let_def split: prod.splits)
+
+lemma peel_t_root: "peel \<phi> = (n, core) \<Longrightarrow>
+    t_root \<sigma> \<phi> j = (\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` t_root \<sigma> core j"
+proof (induct \<phi> arbitrary: n rule: peel.induct)
+  case (1 \<phi>)
+  obtain m where m: "peel \<phi> = (m, core)" "n = Suc m" using 1(2) by (auto simp: Let_def split: prod.splits)
+  have "t_root \<sigma> (Formula.Exists \<phi>) j = apsnd (\<lambda>w x. w (Suc x)) ` (\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + m))) ` t_root \<sigma> core j"
+    unfolding t_root.simps 1(1)[OF m(1)] ..
+  also have "\<dots> = (\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` t_root \<sigma> core j"
+    unfolding image_image m(2) by (intro image_cong[OF refl]) auto
+  finally show ?case .
+qed auto
+
+lemma peel_cols: "peel \<phi> = (n, core) \<Longrightarrow> cols \<phi> = map (\<lambda>x. x - n) (filter (\<lambda>x. n \<le> x) (cols core))"
+proof (induct \<phi> arbitrary: n rule: peel.induct)
+  case (1 \<phi>)
+  obtain m where m: "peel \<phi> = (m, core)" "n = Suc m" using 1(2) by (auto simp: Let_def split: prod.splits)
+  let ?vc = "cols core"
+  have f: "filter (\<lambda>x. x \<noteq> 0) (map (\<lambda>x. x - m) (filter (\<lambda>x. m \<le> x) ?vc))
+      = map (\<lambda>x. x - m) (filter (\<lambda>x. Suc m \<le> x) ?vc)"
+    unfolding filter_map o_def filter_filter by (intro arg_cong[of _ _ "map (\<lambda>x. x - m)"] filter_cong[OF refl]) auto
+  have "cols (Formula.Exists \<phi>) = map (\<lambda>x. x - 1) (map (\<lambda>x. x - m) (filter (\<lambda>x. Suc m \<le> x) ?vc))"
+    unfolding cols_exists 1(1)[OF m(1)] f ..
+  also have "\<dots> = map (\<lambda>x. x - n) (filter (\<lambda>x. n \<le> x) ?vc)"
+    unfolding map_map o_def m(2) by (intro map_cong[OF refl]) auto
+  finally show ?case .
+qed (auto simp: cols_def)
+
+
+subsection \<open>The root of a policy core\<close>
+
+lemma wf_areg_Pair:
+  assumes "wf_rel cs R" shows "wf_areg cs (Pair k ` R)"
+proof -
+  have "Pair k ` R = {(k', u) | k' u. k' \<in> {k} \<and> u \<in> R}" by auto
+  then show ?thesis using wf_areg_pairs[OF _ assms, of "{k}"] by simp
+qed
+
+lemma t_next_root_wf:
+  assumes "\<And>t. wf_rel cs (phi t)" shows "wf_areg cs (t_next_root I ts phi j)"
+  using assms by (cases j) (auto simp: t_next_root_def wf_areg_empty intro: wf_areg_Pair)
+
+lemma t_ut_root_wf:
+  assumes "\<And>t. wf_rel alc (a t)" and "\<And>t. wf_rel bec (b t)"
+  shows "wf_areg bec (t_ut_root neg X I ts a b j)"
+  using t_ut_st_wf[OF assms] by (simp add: t_ut_root_def)
+
+context compiled
+begin
+
+lemma t_root_core_wf:
+  assumes safe: "tsafe_root \<phi>" and ic: "int_consts \<phi>" and ne: "\<And>\<psi>. \<phi> \<noteq> Formula.Exists \<psi>"
+  shows "wf_areg (cols \<phi>) (t_root \<sigma> \<phi> j)"
+proof -
+  consider (Next) I \<phi>' where "\<phi> = Formula.Next I \<phi>'"
+    | (Until) \<phi>1 I \<phi>2 where "\<phi> = Formula.Until \<phi>1 I \<phi>2"
+    using safe ne by (cases \<phi>) auto
+  then show ?thesis
+  proof cases
+    case (Next I \<phi>')
+    have s: "tsafe \<phi>'" and i: "int_consts \<phi>'" using safe ic by (simp_all add: Next)
+    have wf: "\<And>t. wf_rel (cols \<phi>') (tsl \<sigma> \<phi>' t)" by (rule tsl_wf[OF s i])
+    have cols: "cols \<phi> = cols \<phi>'" by (simp add: Next cols_def)
+    show ?thesis unfolding Next cols[unfolded Next] t_root.simps by (rule t_next_root_wf[OF wf])
+  next
+    case (Until \<phi>1 I \<phi>2)
+    let ?neg = "is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {}"
+    define \<alpha> where "\<alpha> = (if ?neg then un_neg \<phi>1 else \<phi>1)"
+    have s1: "tsafe \<alpha>" and s2: "tsafe \<phi>2" and fvs: "Formula.fv (un_neg \<phi>1) \<subseteq> Formula.fv \<phi>2"
+      using safe unfolding Until \<alpha>_def by (auto split: if_splits)
+    have i1: "int_consts \<alpha>" unfolding \<alpha>_def using ic int_consts_un_neg[of \<phi>1] unfolding Until by simp
+    have i2: "int_consts \<phi>2" using ic by (simp add: Until)
+    have wfa: "\<And>t. wf_rel (cols \<alpha>) (tsl \<sigma> \<alpha> t)" by (rule tsl_wf[OF s1 i1])
+    have wfb: "\<And>t. wf_rel (cols \<phi>2) (tsl \<sigma> \<phi>2 t)" by (rule tsl_wf[OF s2 i2])
+    have fveq: "Formula.fv \<phi> = Formula.fv \<phi>2" using fvs unfolding Until by (auto simp: tsafe_un_neg_fv)
+    have cols: "cols \<phi> = cols \<phi>2" unfolding cols_def fveq ..
+    have wfut: "wf_areg (cols \<phi>2) (t_ut_root neg X I' ts (tsl \<sigma> \<alpha>) (tsl \<sigma> \<phi>2) j)" for neg X I' ts j
+      by (rule t_ut_root_wf[where alc = "cols \<alpha>" and a = "tsl \<sigma> \<alpha>"
+            and bec = "cols \<phi>2" and b = "tsl \<sigma> \<phi>2"]) (rule wfa, rule wfb)
+    have "wf_areg (cols \<phi>2) (t_root \<sigma> \<phi> j)"
+    proof (cases ?neg)
+      case True
+      show ?thesis unfolding Until t_root.simps if_P[OF True]
+        using wfut[of True "Formula.fv (un_neg \<phi>1)" I "\<tau> \<sigma>" j] unfolding \<alpha>_def if_P[OF True] .
+    next
+      case False
+      show ?thesis unfolding Until t_root.simps if_not_P[OF False]
+        using wfut[of False "Formula.fv \<phi>1" I "\<tau> \<sigma>" j] unfolding \<alpha>_def if_not_P[OF False] .
+    qed
+    then show ?thesis unfolding cols .
+  qed
+qed
+
+lemma comp_root_sem:
+  assumes safe: "tsafe_root \<phi>" and ic: "int_consts \<phi>" and pn: "pnames \<phi> \<subseteq> P"
+    and ne: "\<And>\<psi>. \<phi> \<noteq> Formula.Exists \<psi>"
+    and cr: "comp_root 0 \<phi> = (late, vc, c, D)"
+    and D: "set D \<subseteq> set (tdefs S)" and Dtp: "tp_def \<in> set (tdefs S)" and eof: "mf_eof \<in> set (tins S)"
+  shows "vc = cols \<phi> \<and> (\<forall>t. \<rho> late t = Some (enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t)))"
+proof -
+  consider (Next) I \<phi>' where "\<phi> = Formula.Next I \<phi>'"
+    | (Until) \<phi>1 I \<phi>2 where "\<phi> = Formula.Until \<phi>1 I \<phi>2"
+    using safe ne by (cases \<phi>) auto
+  then show ?thesis
+  proof cases
+    case (Next I \<phi>')
+    obtain sn sc c1 D1 where cp: "comp 0 \<phi>' = (sn, sc, c1, D1)" by (cases "comp 0 \<phi>'")
+    have e: "late = mf_fr" "vc = sc" "D = D1 @ next_root_defs I sn"
+      using cr unfolding Next comp_root_def by (simp_all add: Let_def cp)
+    have s: "tsafe \<phi>'" and i: "int_consts \<phi>'" and p: "pnames \<phi>' \<subseteq> P"
+      using safe ic pn by (simp_all add: Next)
+    have D1: "set D1 \<subseteq> set (tdefs S)" and Dn: "set (next_root_defs I sn) \<subseteq> set (tdefs S)"
+      using D unfolding e by auto
+    have gd: "good sn sc \<phi>' \<and> sc = cols \<phi>'"
+      by (rule comp_sound[OF s i p, of 0, unfolded cp, simplified]) (rule D1)
+    have wf: "\<And>t. wf_rel sc (tsl \<sigma> \<phi>' t)" using tsl_wf[OF s i] gd by simp
+    have fr: "\<rho> mf_fr t = Some (enc_areg sc (t_next_root I (\<tau> \<sigma>) (tsl \<sigma> \<phi>') t))" for t
+      by (rule comp_next_root_sem[OF conjunct1[OF gd] wf Dtp Dn])
+    have cols: "cols \<phi> = sc" using gd by (simp add: Next cols_def)
+    show ?thesis unfolding e cols using fr by (simp add: Next)
+  next
+    case (Until \<phi>1 I \<phi>2)
+    let ?neg = "is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {}"
+    define \<alpha> where "\<alpha> = (if ?neg then un_neg \<phi>1 else \<phi>1)"
+    obtain al alc c1 D1 where cpa: "comp 0 \<alpha> = (al, alc, c1, D1)" by (cases "comp 0 \<alpha>")
+    obtain be bec c2 D2 where cpb: "comp c1 \<phi>2 = (be, bec, c2, D2)" by (cases "comp c1 \<phi>2")
+    have cpa': "(if ?neg then comp 0 (un_neg \<phi>1) else comp 0 \<phi>1) = (al, alc, c1, D1)"
+    proof (cases ?neg)
+      case True show ?thesis using cpa unfolding \<alpha>_def if_P[OF True] .
+    next
+      case False show ?thesis using cpa unfolding \<alpha>_def if_not_P[OF False] .
+    qed
+    have cr': "comp_root 0 (Formula.Until \<phi>1 I \<phi>2)
+        = (mf_frf, bec, c2, D1 @ D2 @ ut_root_defs ?neg I al alc be bec)"
+      unfolding comp_root_def by (simp add: Let_def cpa' cpb)
+    note eqp = cr[unfolded Until cr']
+    have e1: "late = mf_frf" using arg_cong[OF eqp, of fst] by simp
+    have e2: "vc = bec" using arg_cong[OF eqp, of "fst \<circ> snd"] by simp
+    have e3: "D = D1 @ D2 @ ut_root_defs ?neg I al alc be bec"
+      using arg_cong[OF eqp, of "snd \<circ> snd \<circ> snd"] by simp
+    note e = e1 e2 e3
+    have s1: "tsafe \<alpha>" and s2: "tsafe \<phi>2" and fvs: "Formula.fv (un_neg \<phi>1) \<subseteq> Formula.fv \<phi>2"
+      and rI: "right I \<noteq> \<infinity>" using safe unfolding Until \<alpha>_def by (auto split: if_splits)
+    have i1: "int_consts \<alpha>" unfolding \<alpha>_def using ic int_consts_un_neg[of \<phi>1] unfolding Until by simp
+    have i2: "int_consts \<phi>2" using ic by (simp add: Until)
+    have p1: "pnames \<alpha> \<subseteq> P" unfolding \<alpha>_def using pn pnames_un_neg[of \<phi>1] unfolding Until by auto
+    have p2: "pnames \<phi>2 \<subseteq> P" using pn by (auto simp: Until)
+    have D1: "set D1 \<subseteq> set (tdefs S)" and D2: "set D2 \<subseteq> set (tdefs S)"
+      and Du: "set (ut_root_defs ?neg I al alc be bec) \<subseteq> set (tdefs S)" using D unfolding e by auto
+    have gd1: "good al alc \<alpha> \<and> alc = cols \<alpha>"
+      by (rule comp_sound[OF s1 i1 p1, of 0, unfolded cpa, simplified]) (rule D1)
+    have gd2: "good be bec \<phi>2 \<and> bec = cols \<phi>2"
+      by (rule comp_sound[OF s2 i2 p2, of c1, unfolded cpb, simplified]) (rule D2)
+    have wfa: "\<And>t. wf_rel alc (tsl \<sigma> \<alpha> t)" unfolding conjunct2[OF gd1] by (rule tsl_wf[OF s1 i1])
+    have wfb: "\<And>t. wf_rel bec (tsl \<sigma> \<phi>2 t)" unfolding conjunct2[OF gd2] by (rule tsl_wf[OF s2 i2])
+    have alc: "set alc = Formula.fv (un_neg \<phi>1)"
+      unfolding conjunct2[OF gd1] set_cols \<alpha>_def using tsafe_un_neg_fv[of \<phi>1] by simp
+    have sub: "set alc \<subseteq> set bec" using fvs unfolding alc conjunct2[OF gd2] set_cols .
+    obtain r where r: "right I = enat r" using rI by (cases "right I") auto
+    have frf: "\<rho> mf_frf t = Some (enc_areg bec (t_ut_root ?neg (set alc) I (\<tau> \<sigma>) (tsl \<sigma> \<alpha>) (tsl \<sigma> \<phi>2) t))" for t
+      by (rule comp_ut_root_sem[OF conjunct1[OF gd1] conjunct1[OF gd2] wfa wfb sub r eof Dtp Du])
+    have fveq: "Formula.fv \<phi> = Formula.fv \<phi>2" using fvs unfolding Until by (auto simp: tsafe_un_neg_fv)
+    have cols: "cols \<phi> = bec" unfolding conjunct2[OF gd2] cols_def fveq ..
+    have tr: "t_root \<sigma> \<phi> t = t_ut_root ?neg (set alc) I (\<tau> \<sigma>) (tsl \<sigma> \<alpha>) (tsl \<sigma> \<phi>2) t" for t
+    proof (cases ?neg)
+      case True
+      have nt: "(is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {}) = True" using True by simp
+      show ?thesis unfolding Until t_root.simps \<alpha>_def alc nt if_True ..
+    next
+      case False
+      have nf: "(is_neg \<phi>1 \<and> Formula.fv \<phi>1 \<noteq> {}) = False"
+        using False by (simp add: tsafe_un_neg_fv)
+      show ?thesis unfolding Until t_root.simps \<alpha>_def alc tsafe_un_neg_fv nf if_False ..
+    qed
+    show ?thesis unfolding e cols using frf by (simp add: tr)
+  qed
+qed
+
+end
+
+
+subsection \<open>Soundness of the compiled future policy\<close>
+
+lemma enc_anchor_shift:
+  assumes "\<forall>x \<in> set cs. n \<le> x"
+  shows "enc_anchor (map (\<lambda>x. x - n) cs) (k, \<lambda>x. w (x + n)) = enc_anchor cs (k, w)"
+proof -
+  have mp: "map (\<lambda>y. VInt (ed_int (the (w (y + n))))) (map (\<lambda>x. x - n) cs)
+      = map (\<lambda>x. VInt (ed_int (the (w x)))) cs"
+    unfolding map_map o_def using assms by (intro map_cong[OF refl]) simp
+  show ?thesis unfolding enc_anchor_VList[symmetric] mp ..
+qed
+
+lemma enc_areg_shift:
+  assumes ge: "\<forall>x \<in> set cs. n \<le> x"
+  shows "enc_areg (map (\<lambda>x. x - n) cs) ((\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` R) = enc_areg cs R"
+proof -
+  have s: "enc_anchor (map (\<lambda>x. x - n) cs) (fst e, \<lambda>x. snd e (x + n)) = enc_anchor cs e" for e
+    using enc_anchor_shift[OF ge, of "fst e" "snd e"] by simp
+  have "enc_anchor (map (\<lambda>x. x - n) cs) ` (\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` R = enc_anchor cs ` R"
+    unfolding image_image using s by (intro image_cong[OF refl]) simp
+  then show ?thesis by (simp add: enc_areg_def)
+qed
+
+lemma enc_anchor_getidx:
+  assumes "E v = enc_anchor cs (k, w)" and "c \<in> set cs"
+  shows "veval E (ListGet (Var v) (lit_nat (idx cs c + 1))) = VInt (ed_int (the (w c)))"
+proof -
+  have i: "idx cs c < length cs" "cs ! idx cs c = c" using idx_nth[OF assms(2)] by auto
+  have n: "nat (1 + int (idx cs c)) = Suc (idx cs c)" by simp
+  show ?thesis using assms(1) i by (simp add: Let_def n)
+qed
+
+lemma proj_enc_anchor:
+  assumes sub: "set fc \<subseteq> set cs" and ge: "\<forall>x \<in> set fc. n \<le> x"
+  shows "veval (E(v_e := enc_anchor cs (k, w))) (list_expr (ListGet (Var v_e) (lit_nat 0) #
+      map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) (map (\<lambda>x. idx cs x + 1) fc)))
+    = enc_anchor (map (\<lambda>x. x - n) fc) (k, \<lambda>x. w (x + n))"
+proof -
+  let ?E = "E(v_e := enc_anchor cs (k, w))"
+  have ev: "?E v_e = enc_anchor cs (k, w)" by (rule fun_upd_same)
+  have g0: "veval ?E (ListGet (Var v_e) (lit_nat 0)) = VInt (int k)"
+    using enc_anchor_get0[where E = "E(v_e := enc_anchor cs (k, w))" and x = v_e
+      and cs = cs and a = "(k, w)", OF ev] by simp
+  have gi: "veval ?E (ListGet (Var v_e) (lit_nat (idx cs x + 1))) = VInt (ed_int (the (w x)))"
+    if "x \<in> set fc" for x
+    by (rule enc_anchor_getidx[where E = "E(v_e := enc_anchor cs (k, w))" and v = v_e
+      and cs = cs and k = k and w = w, OF ev subsetD[OF sub that]])
+  have mp: "map (veval ?E) (map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) (map (\<lambda>x. idx cs x + 1) fc))
+      = map (\<lambda>x. VInt (ed_int (the (w x)))) fc"
+    unfolding map_map o_def using gi by (intro map_cong[OF refl]) simp
+  have "veval ?E (list_expr (ListGet (Var v_e) (lit_nat 0) #
+      map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) (map (\<lambda>x. idx cs x + 1) fc)))
+      = VList (VInt (int k) # map (\<lambda>x. VInt (ed_int (the (w x)))) fc)"
+    unfolding veval_list_expr list.map g0 mp ..
+  also have "\<dots> = enc_anchor fc (k, w)" by (rule enc_anchor_VList)
+  also have "\<dots> = enc_anchor (map (\<lambda>x. x - n) fc) (k, \<lambda>x. w (x + n))"
+    by (rule enc_anchor_shift[OF ge, symmetric])
+  finally show ?thesis .
+qed
+
+lemma enc_areg_setmap:
+  assumes wf: "wf_areg cs R" and sub: "set fc \<subseteq> set cs" and ge: "\<forall>x \<in> set fc. n \<le> x"
+  shows "veval (E(v_s := enc_areg cs R)) (SetMap (Var v_s) v_e (list_expr (ListGet (Var v_e) (lit_nat 0) #
+      map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) (map (\<lambda>x. idx cs x + 1) fc))))
+    = enc_areg (map (\<lambda>x. x - n) fc) ((\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` R)"
+proof -
+  let ?b = "list_expr (ListGet (Var v_e) (lit_nat 0) #
+      map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) (map (\<lambda>x. idx cs x + 1) fc))"
+  let ?F = "\<lambda>v. veval (E(v_s := enc_areg cs R, v_e := v)) ?b"
+  have proj: "?F (enc_anchor cs e) = enc_anchor (map (\<lambda>x. x - n) fc) (fst e, \<lambda>x. snd e (x + n))" for e
+    using proj_enc_anchor[OF sub ge, of "E(v_s := enc_areg cs R)" "fst e" "snd e"] by simp
+  have "fset (?F |`| vset (enc_areg cs R)) = ?F ` enc_anchor cs ` R"
+    unfolding fimage.rep_eq vset_enc_areg[OF wf] ..
+  also have "\<dots> = enc_anchor (map (\<lambda>x. x - n) fc) ` (\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` R"
+    unfolding image_image using proj by (intro image_cong[OF refl]) simp
+  finally have "VSet (?F |`| vset (enc_areg cs R))
+      = enc_areg (map (\<lambda>x. x - n) fc) ((\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))) ` R)"
+    by (rule enc_areg_eqI)
+  then show ?thesis by simp
+qed
+
+lemma enc_areg_card_gt0: "finite R \<Longrightarrow> 0 < fcard (vset (enc_areg cs R)) \<longleftrightarrow> R \<noteq> {}"
+  by (simp add: enc_areg_def fcard.rep_eq card_gt_0_iff)
+
+theorem compile_future_policy_sound:
+  assumes fin: "fin_trace \<sigma>" and ints: "int_trace \<sigma>" and inp: "input_ok \<sigma> ins"
+    and mdl: "is_model ins (compile_future_policy preds \<phi>) \<rho>"
+    and safe: "tsafe_root \<phi>" and ic: "int_consts \<phi>" and pn: "pnames \<phi> \<subseteq> set preds"
+  shows "out_stream \<rho> (compile_future_policy preds \<phi>) mf_late_set t =
+     (if t_root \<sigma> \<phi> t = {} then None else Some (enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t)))"
+proof -
+  obtain n core where pl: "peel \<phi> = (n, core)" by (cases "peel \<phi>")
+  obtain late vc c D where cr: "comp_root 0 core = (late, vc, c, D)" by (cases "comp_root 0 core")
+  let ?fc = "filter (\<lambda>x. n \<le> x) vc"
+  let ?kept = "map (\<lambda>x. idx vc x + 1) ?fc"
+  let ?body = "list_expr (ListGet (Var v_e) (lit_nat 0) # map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) ?kept)"
+  let ?frp = "(mf_frp, SLift [SRef late] [v_s] (SetMap (Var v_s) v_e ?body))"
+  let ?late' = "if ?fc = vc then late else mf_frp"
+  let ?haslate = "(mf_haslate, SLift [SRef ?late'] [v_s] (VGt (SetSize (Var v_s)) (lit_nat 0)))"
+  let ?S = "compile_future_policy preds \<phi>"
+  let ?shift = "\<lambda>kw. (fst kw, \<lambda>x. snd kw (x + n))"
+  have tins: "tins ?S = [mf_ts, mf_eof] @ map pname preds"
+    and tdefs: "tdefs ?S = (mf_tick, SConst empty_set (SRef mf_ts)) # tp_def # D @
+        (if ?fc = vc then [] else [?frp]) @ [?haslate]"
+    and touts: "touts ?S = [(mf_late_set, SFilter (SRef ?late') (SRef mf_haslate)), (mf_ts, SRef mf_ts)]"
+    unfolding compile_future_policy_def pl by (simp_all add: Let_def cr)
+  interpret compiled \<sigma> ins ?S \<rho> "set preds"
+  proof
+    show "fin_trace \<sigma>" "int_trace \<sigma>" "input_ok \<sigma> ins" "is_model ins ?S \<rho>" by fact+
+    show "mf_ts \<in> set (tins ?S)" unfolding tins by simp
+    show "\<And>p. p \<in> set preds \<Longrightarrow> pname p \<in> set (tins ?S)" unfolding tins by simp
+    show "(mf_tick, SConst empty_set (SRef mf_ts)) \<in> set (tdefs ?S)" unfolding tdefs by simp
+  qed
+  have Dsub: "set D \<subseteq> set (tdefs ?S)" and Dtp: "tp_def \<in> set (tdefs ?S)" unfolding tdefs by auto
+  have eof: "mf_eof \<in> set (tins ?S)" unfolding tins by simp
+  have safe': "tsafe_root core" by (rule peel_tsafe_root[OF pl safe])
+  have ic': "int_consts core" using peel_int_consts[OF pl] ic by simp
+  have pn': "pnames core \<subseteq> set preds" using peel_pnames[OF pl] pn by simp
+  have ne': "\<And>\<psi>. core \<noteq> Formula.Exists \<psi>" using peel_not_exists[OF pl] by blast
+  have root: "vc = cols core \<and> (\<forall>t. \<rho> late t = Some (enc_areg (cols core) (t_root \<sigma> core t)))"
+    by (rule comp_root_sem[OF safe' ic' pn' ne' cr Dsub Dtp eof])
+  have vc: "vc = cols core" using root by simp
+  have lt: "\<rho> late t = Some (enc_areg vc (t_root \<sigma> core t))" for t using root unfolding vc by simp
+  have wfR: "wf_areg vc (t_root \<sigma> core t)" for t
+    unfolding vc by (rule t_root_core_wf[OF safe' ic' ne'])
+  have finR: "finite (t_root \<sigma> core t)" for t using wfR[of t] by (simp add: wf_areg_def)
+  have colsphi: "cols \<phi> = map (\<lambda>x. x - n) ?fc" unfolding peel_cols[OF pl] vc ..
+  have troot: "t_root \<sigma> \<phi> t = ?shift ` t_root \<sigma> core t" for t by (rule peel_t_root[OF pl])
+  have fin\<phi>: "finite (t_root \<sigma> \<phi> t)" for t unfolding troot using finR by simp
+  have ge: "\<forall>x \<in> set ?fc. n \<le> x" by simp
+  have late': "\<rho> ?late' t = Some (enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t))" for t
+  proof (cases "?fc = vc")
+    case True
+    have ge': "\<forall>x \<in> set vc. n \<le> x" using ge unfolding True .
+    have "enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t) = enc_areg vc (t_root \<sigma> core t)"
+      unfolding colsphi troot True by (rule enc_areg_shift[OF ge'])
+    then show ?thesis unfolding if_P[OF True] using lt[of t] by simp
+  next
+    case False
+    have frp: "?frp \<in> set (tdefs ?S)" unfolding tdefs using False by simp
+    have "\<rho> mf_frp t = seval \<rho> (SLift [SRef late] [v_s] (SetMap (Var v_s) v_e ?body)) t"
+      using model_def[OF model frp] by simp
+    also have "\<dots> = Some (veval (cenv(v_s := enc_areg vc (t_root \<sigma> core t))) (SetMap (Var v_s) v_e ?body))"
+      by (rule seval_SLift1_pt) (simp add: lt)
+    also have "\<dots> = Some (enc_areg (map (\<lambda>x. x - n) ?fc) (?shift ` t_root \<sigma> core t))"
+      by (simp only: enc_areg_setmap[OF wfR filter_is_subset ge])
+    finally show ?thesis unfolding if_not_P[OF False] colsphi troot .
+  qed
+  have hl: "\<rho> mf_haslate t = Some (VBool (t_root \<sigma> \<phi> t \<noteq> {}))" for t
+  proof -
+    have d: "?haslate \<in> set (tdefs ?S)" unfolding tdefs by simp
+    have "\<rho> mf_haslate t = seval \<rho> (SLift [SRef ?late'] [v_s] (VGt (SetSize (Var v_s)) (lit_nat 0))) t"
+      using model_def[OF model d] by simp
+    also have "\<dots> = Some (veval (cenv(v_s := enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t)))
+        (VGt (SetSize (Var v_s)) (lit_nat 0)))"
+      by (rule seval_SLift1_pt) (simp add: late')
+    also have "\<dots> = Some (VBool (t_root \<sigma> \<phi> t \<noteq> {}))" by (simp add: enc_areg_card_gt0[OF fin\<phi>])
+    finally show ?thesis .
+  qed
+  have "out_stream \<rho> ?S mf_late_set = seval \<rho> (SFilter (SRef ?late') (SRef mf_haslate))"
+    unfolding out_stream_def touts by simp
+  then show ?thesis using late'[of t] hl[of t] by (simp add: sig_Some)
+qed
+
+text \<open>The emitted set at time-point t collects the verdicts of exactly those time-points
+  whose decision point is t.\<close>
+
+corollary compile_future_policy_verdicts:
+  assumes fin: "fin_trace \<sigma>" and ints: "int_trace \<sigma>" and inp: "input_ok \<sigma> ins"
+    and mdl: "is_model ins (compile_future_policy preds \<phi>) \<rho>"
+    and safe: "tsafe_root \<phi>" and ic: "int_consts \<phi>" and pn: "pnames \<phi> \<subseteq> set preds"
+  defines "V \<equiv> \<lambda>t. {(k, ttuple (Formula.fv \<phi>) v) | k v. t_dec \<sigma> \<phi> k = t \<and> Formula.sat \<sigma> Map.empty v k \<phi>}"
+  shows "out_stream \<rho> (compile_future_policy preds \<phi>) mf_late_set t =
+     (if V t = {} then None else Some (enc_areg (cols \<phi>) (V t)))"
+proof -
+  have "t_root \<sigma> \<phi> t = V t"
+  proof (intro set_eqI iffI)
+    fix kw assume "kw \<in> t_root \<sigma> \<phi> t"
+    then have "snd kw \<in> {w. (fst kw, w) \<in> t_root \<sigma> \<phi> t}" by simp
+    then show "kw \<in> V t" unfolding t_root_correct[OF safe] V_def
+      by (auto split: if_splits) (metis prod.collapse)
+  next
+    fix kw assume "kw \<in> V t"
+    then obtain k v where kw: "kw = (k, ttuple (Formula.fv \<phi>) v)" "t_dec \<sigma> \<phi> k = t"
+      "Formula.sat \<sigma> Map.empty v k \<phi>" unfolding V_def by blast
+    then have "ttuple (Formula.fv \<phi>) v \<in> {w. (k, w) \<in> t_root \<sigma> \<phi> t}"
+      unfolding t_root_correct[OF safe] by auto
+    then show "kw \<in> t_root \<sigma> \<phi> t" unfolding kw(1) by simp
+  qed
+  then show ?thesis using compile_future_policy_sound[OF assms(1-7), of t] by simp
+qed
 
 end
