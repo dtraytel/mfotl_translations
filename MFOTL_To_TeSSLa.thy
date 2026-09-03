@@ -38,7 +38,10 @@ text \<open>
     columns that survive the existential prefix), and nothing when that set is empty;
   \<^item> compile_future_policy_verdicts: by the reference theorem t_root_correct, that set
     consists of exactly the tagged satisfying valuations of the time-points whose
-    decision point is the current one.
+    decision point is the current one;
+  \<^item> compile_future_policy_guarded: the generated specification is guarded as well --
+    the until state stream refers to itself only through last -- so it, too, has exactly
+    one model, computed by sem (compile_future_policy_model, _unique, _sem).
 
   Variable names in de Bruijn style are natural numbers; the compiler's column order
   (sorted variable names) is the sorted list of free variables.  Relation elements are
@@ -4769,5 +4772,261 @@ proof -
   qed
   then show ?thesis using compile_future_policy_sound[OF assms(1-7), of t] by simp
 qed
+
+
+subsection \<open>Guardedness of the compiled future policy\<close>
+
+text \<open>
+  The phase-2 definitions carry fixed names rather than fresh ones, so we generalise
+  wf_defs to an arbitrary set of admissible names.  The state stream mf_fr_st refers to
+  itself only through mf_fr_prev, which uses last: the immediate dependencies stay
+  acyclic and the specification is guarded.
+\<close>
+
+definition root_names :: "tname set" where
+  "root_names = {mf_fr_ptp, mf_fr_pts, mf_fr, mf_fr_prev, mf_fr_st, mf_fr_flush, mf_frf}"
+
+definition wf_gdefs :: "Formula.name set \<Rightarrow> tname set \<Rightarrow> tname set \<Rightarrow> (tname \<times> sexp) list \<Rightarrow> bool" where
+  "wf_gdefs P B Ns Ds \<longleftrightarrow> fst ` set Ds \<subseteq> Ns \<and> distinct (map fst Ds) \<and>
+     (\<forall>i < length Ds. refs (snd (Ds ! i)) \<subseteq> base P \<union> B \<union> fst ` set Ds \<and>
+        imm (snd (Ds ! i)) \<subseteq> base P \<union> B \<union> fst ` set (take i Ds))"
+
+lemma wf_gdefs_defs: "wf_defs P B c c' Ds \<Longrightarrow> wf_gdefs P B (fresh_names c c') Ds"
+  by (simp add: wf_defs_def wf_gdefs_def)
+
+lemma wf_gdefs_mono: "wf_gdefs P B Ns Ds \<Longrightarrow> B \<subseteq> B' \<Longrightarrow> Ns \<subseteq> Ns' \<Longrightarrow> wf_gdefs P B' Ns' Ds"
+  unfolding wf_gdefs_def by blast
+
+lemma wf_gdefs_append:
+  assumes 1: "wf_gdefs P B N1 D1" and 2: "wf_gdefs P (B \<union> fst ` set D1) N2 D2"
+    and disj: "N1 \<inter> N2 = {}"
+  shows "wf_gdefs P B (N1 \<union> N2) (D1 @ D2)"
+proof -
+  have n1: "fst ` set D1 \<subseteq> N1" and n2: "fst ` set D2 \<subseteq> N2"
+    using 1 2 by (simp_all add: wf_gdefs_def)
+  have dist: "distinct (map fst (D1 @ D2))" using 1 2 n1 n2 disj by (auto simp: wf_gdefs_def)
+  have R: "refs (snd ((D1 @ D2) ! i)) \<subseteq> base P \<union> B \<union> fst ` set (D1 @ D2) \<and>
+        imm (snd ((D1 @ D2) ! i)) \<subseteq> base P \<union> B \<union> fst ` set (take i (D1 @ D2))"
+    if i: "i < length (D1 @ D2)" for i
+  proof (cases "i < length D1")
+    case True
+    then show ?thesis using 1[unfolded wf_gdefs_def, THEN conjunct2, THEN conjunct2, rule_format, of i]
+      by (auto simp: nth_append)
+  next
+    case False
+    then have i': "i - length D1 < length D2" using i by simp
+    have nth: "(D1 @ D2) ! i = D2 ! (i - length D1)" using False by (simp add: nth_append)
+    have take: "take i (D1 @ D2) = D1 @ take (i - length D1) D2" using False by simp
+    show ?thesis unfolding nth take
+      using 2[unfolded wf_gdefs_def, THEN conjunct2, THEN conjunct2, rule_format, OF i'] by auto
+  qed
+  show ?thesis unfolding wf_gdefs_def using n1 n2 dist R by auto
+qed
+
+lemma next_root_defs_wf:
+  assumes "sn \<in> B" and "mf_tp \<in> B"
+  shows "wf_gdefs P B root_names (next_root_defs I sn)"
+  using assms unfolding wf_gdefs_def next_root_defs_def root_names_def
+  by (auto simp: base_def less_Suc_eq nth_Cons')
+
+lemma ut_root_defs_wf:
+  assumes "al \<in> B" "be \<in> B" "mf_tp \<in> B" "mf_eof \<in> B"
+  shows "wf_gdefs P B root_names (ut_root_defs neg I al alc be bec)"
+  using assms unfolding wf_gdefs_def ut_root_defs_def root_names_def
+  by (auto simp: base_def less_Suc_eq nth_Cons')
+
+lemma root_names_N: "x \<in> root_names \<Longrightarrow> \<exists>s. x = N s"
+  by (auto simp: root_names_def)
+
+lemma fresh_names_root_names: "fresh_names c c' \<inter> root_names = {}"
+  using fresh_names_N by (auto dest!: root_names_N)
+
+
+lemma comp_root_wf:
+  assumes safe: "tsafe_root \<phi>" and pn: "pnames \<phi> \<subseteq> P" and ne: "\<And>\<psi>. \<phi> \<noteq> Formula.Exists \<psi>"
+    and cr: "comp_root 0 \<phi> = (late, vc, c, D)" and B: "mf_tp \<in> B" "mf_eof \<in> B"
+  shows "late \<in> fst ` set D \<and> wf_gdefs P B (fresh_names 0 c \<union> root_names) D"
+proof -
+  consider (Next) I \<phi>' where "\<phi> = Formula.Next I \<phi>'"
+    | (Until) \<phi>1 I \<phi>2 where "\<phi> = Formula.Until \<phi>1 I \<phi>2"
+    using safe ne by (cases \<phi>) auto
+  then show ?thesis
+  proof cases
+    case (Next I \<phi>')
+    obtain sn sc c1 D1 where cp: "comp 0 \<phi>' = (sn, sc, c1, D1)" by (cases "comp 0 \<phi>'")
+    have e: "late = mf_fr" "c = c1" "D = D1 @ next_root_defs I sn"
+      using cr unfolding Next comp_root_def by (simp_all add: Let_def cp)
+    have s: "tsafe \<phi>'" and p: "pnames \<phi>' \<subseteq> P" using safe pn by (simp_all add: Next)
+    have w1: "sn \<in> fst ` set D1" and wf1: "wf_defs P B 0 c1 D1"
+      using comp_wf[where B = B, OF s p cp] by auto
+    have g1: "wf_gdefs P B (fresh_names 0 c1) D1" by (rule wf_gdefs_defs[OF wf1])
+    have g2: "wf_gdefs P (B \<union> fst ` set D1) root_names (next_root_defs I sn)"
+      by (rule next_root_defs_wf) (use w1 B in auto)
+    have "wf_gdefs P B (fresh_names 0 c1 \<union> root_names) (D1 @ next_root_defs I sn)"
+      by (rule wf_gdefs_append[OF g1 g2 fresh_names_root_names])
+    then show ?thesis unfolding e by (simp add: next_root_defs_def)
+  next
+    case (Until \<phi>1 I \<phi>2)
+    let ?neg = "is_neg \<phi>1 \<and> Formula.fv (un_neg \<phi>1) \<noteq> {}"
+    define \<alpha> where "\<alpha> = (if ?neg then un_neg \<phi>1 else \<phi>1)"
+    obtain al alc c1 D1 where cpa: "comp 0 \<alpha> = (al, alc, c1, D1)" by (cases "comp 0 \<alpha>")
+    obtain be bec c2 D2 where cpb: "comp c1 \<phi>2 = (be, bec, c2, D2)" by (cases "comp c1 \<phi>2")
+    have cpa': "(if ?neg then comp 0 (un_neg \<phi>1) else comp 0 \<phi>1) = (al, alc, c1, D1)"
+    proof (cases ?neg)
+      case True show ?thesis using cpa unfolding \<alpha>_def if_P[OF True] .
+    next
+      case False show ?thesis using cpa unfolding \<alpha>_def if_not_P[OF False] .
+    qed
+    have cr': "comp_root 0 (Formula.Until \<phi>1 I \<phi>2)
+        = (mf_frf, bec, c2, D1 @ D2 @ ut_root_defs ?neg I al alc be bec)"
+      unfolding comp_root_def by (simp add: Let_def cpa' cpb)
+    note eqp = cr[unfolded Until cr']
+    have e1: "late = mf_frf" using arg_cong[OF eqp, of fst] by simp
+    have e3: "c = c2" using arg_cong[OF eqp, of "fst \<circ> snd \<circ> snd"] by simp
+    have e4: "D = D1 @ D2 @ ut_root_defs ?neg I al alc be bec"
+      using arg_cong[OF eqp, of "snd \<circ> snd \<circ> snd"] by simp
+    have s1: "tsafe \<alpha>" and s2: "tsafe \<phi>2" using safe unfolding Until \<alpha>_def by (auto split: if_splits)
+    have p1: "pnames \<alpha> \<subseteq> P" unfolding \<alpha>_def using pn pnames_un_neg[of \<phi>1] unfolding Until by auto
+    have p2: "pnames \<phi>2 \<subseteq> P" using pn by (auto simp: Until)
+    have w1: "al \<in> fst ` set D1" and wf1: "wf_defs P B 0 c1 D1" and le1: "0 \<le> c1"
+      using comp_wf[where B = B, OF s1 p1 cpa] by auto
+    have w2: "be \<in> fst ` set D2" and wf2: "wf_defs P (B \<union> fst ` set D1) c1 c2 D2" and le2: "c1 \<le> c2"
+      using comp_wf[where B = "B \<union> fst ` set D1", OF s2 p2 cpb] by auto
+    have g1: "wf_gdefs P B (fresh_names 0 c1) D1" by (rule wf_gdefs_defs[OF wf1])
+    have g2: "wf_gdefs P (B \<union> fst ` set D1) (fresh_names c1 c2) D2" by (rule wf_gdefs_defs[OF wf2])
+    have g12: "wf_gdefs P B (fresh_names 0 c1 \<union> fresh_names c1 c2) (D1 @ D2)"
+      by (rule wf_gdefs_append[OF g1 g2 fresh_names_disj[OF le1 le2]])
+    have g12': "wf_gdefs P B (fresh_names 0 c2) (D1 @ D2)"
+      by (rule wf_gdefs_mono[OF g12 subset_refl])
+        (use fresh_names_mono[OF le1 order_refl] fresh_names_mono[OF order_refl le2] in auto)
+    have g3: "wf_gdefs P (B \<union> fst ` set (D1 @ D2)) root_names (ut_root_defs ?neg I al alc be bec)"
+      by (rule ut_root_defs_wf) (use w1 w2 B in auto)
+    have "wf_gdefs P B (fresh_names 0 c2 \<union> root_names) ((D1 @ D2) @ ut_root_defs ?neg I al alc be bec)"
+      by (rule wf_gdefs_append[OF g12' g3 fresh_names_root_names])
+    then show ?thesis unfolding e1 e3 e4 by (simp add: ut_root_defs_def)
+  qed
+qed
+
+lemma pname_neq2[simp]:
+  "pname p \<noteq> mf_tp" "pname p \<noteq> mf_fr" "pname p \<noteq> mf_fr_ptp" "pname p \<noteq> mf_fr_pts"
+  "pname p \<noteq> mf_fr_prev" "pname p \<noteq> mf_fr_st" "pname p \<noteq> mf_fr_flush" "pname p \<noteq> mf_frf"
+  "pname p \<noteq> mf_frp" "pname p \<noteq> mf_haslate" "pname p \<noteq> mf_late_set"
+  by (auto simp: pname_def)
+
+theorem compile_future_policy_guarded:
+  assumes safe: "tsafe_root \<phi>" and pn: "pnames \<phi> \<subseteq> set preds"
+  shows "guarded (compile_future_policy preds \<phi>)"
+proof -
+  obtain n core where pl: "peel \<phi> = (n, core)" by (cases "peel \<phi>")
+  obtain late vc c D where cr: "comp_root 0 core = (late, vc, c, D)" by (cases "comp_root 0 core")
+  let ?fc = "filter (\<lambda>x. n \<le> x) vc"
+  let ?kept = "map (\<lambda>x. idx vc x + 1) ?fc"
+  let ?body = "list_expr (ListGet (Var v_e) (lit_nat 0) # map (\<lambda>i. ListGet (Var v_e) (lit_nat i)) ?kept)"
+  let ?frp = "(mf_frp, SLift [SRef late] [v_s] (SetMap (Var v_s) v_e ?body))"
+  let ?late' = "if ?fc = vc then late else mf_frp"
+  let ?haslate = "(mf_haslate, SLift [SRef ?late'] [v_s] (VGt (SetSize (Var v_s)) (lit_nat 0)))"
+  let ?tick = "(mf_tick, SConst empty_set (SRef mf_ts))"
+  let ?tail = "(if ?fc = vc then [] else [?frp]) @ [?haslate]"
+  let ?S = "compile_future_policy preds \<phi>"
+  let ?P = "set preds"
+  have tins: "tins ?S = [mf_ts, mf_eof] @ map pname preds"
+    and tdefs: "tdefs ?S = ?tick # tp_def # D @ ?tail"
+    unfolding compile_future_policy_def pl by (simp_all add: Let_def cr)
+  have safe': "tsafe_root core" by (rule peel_tsafe_root[OF pl safe])
+  have pn': "pnames core \<subseteq> ?P" using peel_pnames[OF pl] pn by simp
+  have ne': "\<And>\<psi>. core \<noteq> Formula.Exists \<psi>" using peel_not_exists[OF pl] by blast
+  have rw: "late \<in> fst ` set D \<and> wf_gdefs ?P {mf_tp, mf_eof} (fresh_names 0 c \<union> root_names) D"
+    by (rule comp_root_wf[OF safe' pn' ne' cr]) simp_all
+  note lateD = conjunct1[OF rw]
+  \<comment> \<open>the two leading definitions\<close>
+  have gpre: "wf_gdefs ?P {mf_eof} {mf_tick, mf_tp} [?tick, tp_def]"
+    unfolding wf_gdefs_def by (auto simp: base_def tp_def_def less_Suc_eq nth_Cons')
+  have gD: "wf_gdefs ?P ({mf_eof} \<union> fst ` set [?tick, tp_def]) (fresh_names 0 c \<union> root_names) D"
+    by (rule wf_gdefs_mono[OF conjunct2[OF rw] _ subset_refl]) (auto simp: tp_def_def)
+  have dis1: "{mf_tick, mf_tp} \<inter> (fresh_names 0 c \<union> root_names) = {}"
+    by (auto simp: root_names_def)
+  have g1: "wf_gdefs ?P {mf_eof} ({mf_tick, mf_tp} \<union> (fresh_names 0 c \<union> root_names)) ([?tick, tp_def] @ D)"
+    by (rule wf_gdefs_append[OF gpre gD dis1])
+  \<comment> \<open>the projection and the has-late flag\<close>
+  have lateB: "late \<in> {mf_eof} \<union> fst ` set ([?tick, tp_def] @ D)" using lateD by simp
+  have gtail: "wf_gdefs ?P ({mf_eof} \<union> fst ` set ([?tick, tp_def] @ D)) {mf_frp, mf_haslate} ?tail"
+  proof (cases "?fc = vc")
+    case True
+    show ?thesis unfolding if_P[OF True] using lateB True
+      by (auto simp: wf_gdefs_def base_def less_Suc_eq nth_Cons')
+  next
+    case False
+    show ?thesis unfolding if_not_P[OF False] using lateB False
+      by (auto simp: wf_gdefs_def base_def less_Suc_eq nth_Cons')
+  qed
+  have dis2: "({mf_tick, mf_tp} \<union> (fresh_names 0 c \<union> root_names)) \<inter> {mf_frp, mf_haslate} = {}"
+    by (auto simp: root_names_def)
+  have gall: "wf_gdefs ?P {mf_eof}
+      ({mf_tick, mf_tp} \<union> (fresh_names 0 c \<union> root_names) \<union> {mf_frp, mf_haslate}) (tdefs ?S)"
+    unfolding tdefs using wf_gdefs_append[OF g1 gtail dis2] by simp
+  note gall' = gall[unfolded wf_gdefs_def]
+  have namesS: "fst ` set (tdefs ?S) \<subseteq> {mf_tick, mf_tp} \<union> (fresh_names 0 c \<union> root_names) \<union> {mf_frp, mf_haslate}"
+    using gall' by simp
+  have tickD: "mf_tick \<in> fst ` set (take i (tdefs ?S))" if "0 < i" for i
+    using that unfolding tdefs by (cases i) (auto simp: take_Cons')
+  show ?thesis unfolding guarded_def
+  proof (intro conjI)
+    show "distinct (map fst (tdefs ?S))" using gall' by simp
+  next
+    show "set (tins ?S) \<inter> fst ` set (tdefs ?S) = {}"
+    proof (intro equals0I, elim IntE)
+      fix x assume x1: "x \<in> set (tins ?S)" and x2: "x \<in> fst ` set (tdefs ?S)"
+      from x2 namesS have "x \<in> {mf_tick, mf_tp} \<union> (fresh_names 0 c \<union> root_names) \<union> {mf_frp, mf_haslate}"
+        by blast
+      with x1 show False unfolding tins by (auto simp: root_names_def pname_def)
+    qed
+  next
+    show "\<forall>i<length (tdefs ?S). refs (snd (tdefs ?S ! i)) \<subseteq> names ?S \<and>
+        imm (snd (tdefs ?S ! i)) \<subseteq> set (tins ?S) \<union> fst ` set (take i (tdefs ?S))"
+    proof (intro allI impI)
+      fix i assume i: "i < length (tdefs ?S)"
+      have RI: "refs (snd (tdefs ?S ! i)) \<subseteq> base ?P \<union> {mf_eof} \<union> fst ` set (tdefs ?S) \<and>
+          imm (snd (tdefs ?S ! i)) \<subseteq> base ?P \<union> {mf_eof} \<union> fst ` set (take i (tdefs ?S))"
+        using gall'[THEN conjunct2, THEN conjunct2, rule_format, OF i] .
+      have base_sub: "base ?P \<union> {mf_eof} \<subseteq> names ?S"
+        unfolding base_def names_def tins tdefs by auto
+      have "refs (snd (tdefs ?S ! i)) \<subseteq> names ?S"
+        using RI base_sub unfolding names_def by auto
+      moreover have "imm (snd (tdefs ?S ! i)) \<subseteq> set (tins ?S) \<union> fst ` set (take i (tdefs ?S))"
+      proof (cases i)
+        case 0
+        then show ?thesis unfolding tdefs tins by simp
+      next
+        case (Suc j)
+        have "base ?P \<union> {mf_eof} \<subseteq> set (tins ?S) \<union> fst ` set (take i (tdefs ?S))"
+          using tickD[of i] unfolding Suc base_def tins by auto
+        then show ?thesis using RI by blast
+      qed
+      ultimately show "refs (snd (tdefs ?S ! i)) \<subseteq> names ?S \<and>
+          imm (snd (tdefs ?S ! i)) \<subseteq> set (tins ?S) \<union> fst ` set (take i (tdefs ?S))" by blast
+    qed
+  qed
+qed
+
+corollary compile_future_policy_model:
+  assumes "tsafe_root \<phi>" "pnames \<phi> \<subseteq> set preds"
+  shows "is_model ins (compile_future_policy preds \<phi>) (sem (compile_future_policy preds \<phi>) ins)"
+  by (rule sem_is_model[OF compile_future_policy_guarded[OF assms]])
+
+corollary compile_future_policy_unique:
+  assumes "tsafe_root \<phi>" "pnames \<phi> \<subseteq> set preds"
+    and "is_model ins (compile_future_policy preds \<phi>) \<rho>1" "is_model ins (compile_future_policy preds \<phi>) \<rho>2"
+    and "x \<in> names (compile_future_policy preds \<phi>)"
+  shows "\<rho>1 x t = \<rho>2 x t"
+  by (rule model_unique[OF compile_future_policy_guarded[OF assms(1,2)] assms(3,4,5)])
+
+text \<open>The canonical model computed by the constructive semantics delivers the late verdicts.\<close>
+
+corollary compile_future_policy_sem:
+  assumes fin: "fin_trace \<sigma>" and ints: "int_trace \<sigma>" and inp: "input_ok \<sigma> ins"
+    and safe: "tsafe_root \<phi>" and ic: "int_consts \<phi>" and pn: "pnames \<phi> \<subseteq> set preds"
+  shows "out_stream (sem (compile_future_policy preds \<phi>) ins) (compile_future_policy preds \<phi>) mf_late_set t =
+     (if t_root \<sigma> \<phi> t = {} then None else Some (enc_areg (cols \<phi>) (t_root \<sigma> \<phi> t)))"
+  by (rule compile_future_policy_sound[OF fin ints inp compile_future_policy_model[OF safe pn] safe ic pn])
 
 end
